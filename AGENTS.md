@@ -38,6 +38,7 @@ SaaS-аналитика для продавцов WB/Ozon. **Next.js 14** (App R
 | Закупки заказами (заказ → позиции → оплаты → отправки, себестоимость позиции с логистикой по весу) | `lib/purchaseOrders.js` (`calcOrder`), `lib/purchaseOrdersData.js`, `/fin-purchases`, `/fin-purchases/[orderId]`, API `purchase-orders`, миграция 075, смоук `PGPASSFILE=/root/.pgpass-admin node scripts/smoke-purchase-orders.mjs 1` |
 | Платёжный календарь / план поступлений | `lib/paymentCalendar.js`, `lib/paymentCalendarData.js`, `/fin-calendar`, `/fin-income`, миграция 070 |
 | ДДС (журнал факта, отчёт по видам деятельности, счета, статьи) | `lib/dds.js`, `lib/ddsData.js`, `/fin-dds`, миграция 072 |
+| Задачи команды (доски по темам → колонки → задачи: исполнитель, срок, метки, чек-лист, чат; замена YouGile) | раздел меню «Команда» → `/tasks`, `lib/teamTasks.js` (правила, тесты `lib/__tests__/teamTasks.test.mjs`), `lib/teamTasksData.js`, API `tasks`, миграция 077, смоук `node scripts/smoke-tasks.mjs 1` |
 | Калькулятор себестоимости (Китай → ФФ: ¥, карго $/кг, курсы; сохранённые расчёты, прикидка — не учёт) | `lib/costCalc.js`, `/cost-calc`, миграция 074, смоук `node scripts/smoke-cost-calc.mjs 1` |
 | Сборщики (тянут данные из API МП) | `worker/collectors/*.py` |
 | Оркестратор воркера | `worker/orchestrator.py` |
@@ -495,6 +496,12 @@ Anthropic отвечает 403 «Request not allowed».
   `supplier_contact` не-владельцу не отдаётся (`stripOwnerOnly`), из POST не-владельца вырезается — его правка шапки
   контакт не затирает. Правила — `lib/purchaseOrderFiles.js`, гарды `lib/__tests__/purchaseOrderFiles.test.mjs`, смоук
   `PGPASSFILE=/root/.pgpass-admin node scripts/smoke-purchase-order-files.mjs 1` (временный менеджер → 403).
+- **Задачи команды (с 2026-11-12)** — раздел меню «Команда» → «Задачи» (`/tasks`), замена YouGile: доски по темам
+  (`tenant.task_boards`, цвет, шаблон колонок «Простая/Закупка/Контент/Пустая»), колонки (`task_columns`, `is_done` —
+  срок не горит), задачи (`tasks`: исполнитель = член кабинета, срок, метки ≤10), чек-лист (`task_checklist`), чат
+  (`task_messages`, `kind='sys'` — авто-строки «исполнитель/срок/перенесена в …»). Видят все члены кабинета, пишут
+  owner/manager (POST `requireRole 'manager'`), автор — `session.user_id`. Доска не удаляется — `archived_at`.
+  Доска обновляется опросом раз в 30 с, чат открытой задачи — 15 с (без веб-сокетов). Миграция 077.
 - **Роли (с 2026-10-10)**: `manager` пишет и в финансы (ДДС, закупки, план, расходы,
   самовыкупы, план закупок); «Баланс» (включая чтение), настройки/ключи, команда, подписка,
   запись премии — только `owner`. Гард `lib/__tests__/roleGuards.test.mjs`.
