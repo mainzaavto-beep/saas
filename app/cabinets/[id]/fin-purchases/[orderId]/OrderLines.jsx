@@ -3,6 +3,7 @@ import { C, soft } from "@/lib/palette.js";
 import { useState } from "react";
 import CatalogPicker from "./CatalogPicker";
 import { inp, btn } from "./styles";
+import { lineDates, PROD_DAYS_DEFAULT, DELIVERY_DAYS_DEFAULT } from "@/lib/purchaseItems.js";
 
 const nf0 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
 const nf2 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
@@ -13,6 +14,7 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit }) {
   const [add, setAdd] = useState(EMPTY);
   const [pick, setPick] = useState(null);      // выбранный артикул для новой строки
   const [picking, setPicking] = useState(null); // 'new' | line id
+  const [bulk, setBulk] = useState({ prod_dt: "", delivery_dt: "" }); // даты сразу всем позициям
   const calcBy = new Map(d.calc.lines.map((l) => [l.id, l]));
 
   async function addLine() {
@@ -24,19 +26,59 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit }) {
       onBlur={(e) => { if (e.target.value !== String(l[k] ?? "")) post("line_update", { id: l.id, [k]: e.target.value }); }} />
   );
 
+  // Ориентировочная дата позиции: своя либо расчётная (заказ + 30 дн производство, + 25 дн доставка) — расчётная
+  // показана серым и в БД не пишется; стёрли свою → вернулась расчётная.
+  const dateCell = (l, k, value, isDefault) => (
+    <input key={`${k}:${value ?? ""}`} type="date" defaultValue={value ?? ""} disabled={!canEdit || busy}
+      title={isDefault ? "расчётная дата — поставьте свою, если знаете точнее" : "своя дата — сотрите, чтобы вернуть расчётную"}
+      style={{ ...inp, width: 128, color: isDefault ? C.muted : C.ink }}
+      onBlur={(e) => {
+        const v = e.target.value || null;
+        if (v === (value ?? null) && (v == null || isDefault)) return;      // расчётную не трогали
+        if (v === (l[k] ?? null)) { if (!v) e.target.value = value ?? ""; return; } // своя не изменилась (стёрли расчётную — вернули)
+        post("line_update", { id: l.id, [k]: v });
+      }} />
+  );
+  async function bulkDates() {
+    if (!bulk.prod_dt && !bulk.delivery_dt) return;
+    if (!confirm(`Поставить эти даты всем позициям заказа (${d.lines.length})? Даты, введённые у отдельных позиций, заменятся.`)) return;
+    const body = {};
+    if (bulk.prod_dt) body.prod_dt = bulk.prod_dt;
+    if (bulk.delivery_dt) body.delivery_dt = bulk.delivery_dt;
+    if (await post("lines_dates", body)) setBulk({ prod_dt: "", delivery_dt: "" });
+  }
+
   return (
     <section style={{ marginBottom: 22 }}>
-      <h2 style={{ fontSize: 16, margin: "0 0 8px" }}>Позиции</h2>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", margin: "0 0 8px" }}>
+        <h2 style={{ fontSize: 16, margin: 0 }}>Позиции</h2>
+        <span style={{ color: C.muted, fontSize: 12 }}>
+          сроки по умолчанию: производство {PROD_DAYS_DEFAULT} дн от даты заказа, доставка ещё {DELIVERY_DAYS_DEFAULT} дн
+        </span>
+        {canEdit && d.lines.length > 0 && (
+          <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: C.muted }}>
+            всем позициям: произв. до
+            <input type="date" value={bulk.prod_dt} onChange={(e) => setBulk({ ...bulk, prod_dt: e.target.value })} style={{ ...inp, width: 128 }} />
+            доставка
+            <input type="date" value={bulk.delivery_dt} onChange={(e) => setBulk({ ...bulk, delivery_dt: e.target.value })} style={{ ...inp, width: 128 }} />
+            <button style={btn} disabled={busy || (!bulk.prod_dt && !bulk.delivery_dt)} onClick={bulkDates}>Применить</button>
+          </span>
+        )}
+      </div>
       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
         <thead><tr style={{ color: C.muted, textAlign: "left", borderBottom: `1px solid ${C.line}` }}>
           <th style={{ padding: 6 }}>Товар</th><th style={{ padding: 6 }}>Вариант</th>
           <th style={{ padding: 6, textAlign: "right" }}>Кол-во</th><th style={{ padding: 6, textAlign: "right" }}>Цена ¥</th>
-          <th style={{ padding: 6, textAlign: "right" }}>Вес ед., кг</th><th style={{ padding: 6, textAlign: "right" }}>Сумма ¥</th>
+          <th style={{ padding: 6, textAlign: "right" }}>Вес ед., кг</th>
+          <th style={{ padding: 6 }} title="Ориентировочный срок окончания производства">Произв. до</th>
+          <th style={{ padding: 6 }} title="Примерная дата доставки">Доставка ≈</th>
+          <th style={{ padding: 6, textAlign: "right" }}>Сумма ¥</th>
           <th style={{ padding: 6, textAlign: "right" }}>Себест. ₽/шт</th><th style={{ padding: 6, textAlign: "right" }}>Отпр. / принято</th><th />
         </tr></thead>
         <tbody>
           {d.lines.map((l) => {
             const c = calcBy.get(Number(l.id)) || {};
+            const dt = lineDates(d.order, l);
             const tip = `товар ${nf2.format(c.goodsUnit || 0)} + прочее ${nf2.format(c.otherUnit || 0)} + логистика ${c.logisticsUnit == null ? "ещё не известна" : nf2.format(c.logisticsUnit)}`;
             return (
               <tr key={l.id} style={{ borderBottom: `1px solid ${soft("line", 50)}` }}>
@@ -57,6 +99,8 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit }) {
                 <td style={{ padding: 6, textAlign: "right" }}>{cell(l, "qty", 70, "number")}</td>
                 <td style={{ padding: 6, textAlign: "right" }}>{cell(l, "price_cny", 80)}</td>
                 <td style={{ padding: 6, textAlign: "right" }}>{cell(l, "weight_kg", 70)}</td>
+                <td style={{ padding: 6 }}>{dateCell(l, "prod_dt", dt.prodDt, dt.prodDefault)}</td>
+                <td style={{ padding: 6 }}>{dateCell(l, "delivery_dt", dt.deliveryDt, dt.deliveryDefault)}</td>
                 <td style={{ padding: 6, textAlign: "right" }}>{nf2.format(c.sumCny || 0)}</td>
                 <td style={{ padding: 6, textAlign: "right" }} title={tip}>
                   <b>{nf0.format(c.unitCost || 0)}</b>{c.logisticsUnit == null && <div style={{ color: C.muted, fontSize: 11 }}>без логистики</div>}
@@ -90,7 +134,7 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit }) {
               <td style={{ padding: 6, textAlign: "right" }}><input type="number" value={add.qty} onChange={(e) => setAdd({ ...add, qty: e.target.value })} style={{ ...inp, width: 70 }} /></td>
               <td style={{ padding: 6, textAlign: "right" }}><input value={add.price_cny} onChange={(e) => setAdd({ ...add, price_cny: e.target.value })} style={{ ...inp, width: 80 }} /></td>
               <td style={{ padding: 6, textAlign: "right" }}><input value={add.weight_kg} onChange={(e) => setAdd({ ...add, weight_kg: e.target.value })} style={{ ...inp, width: 70 }} /></td>
-              <td colSpan={4} style={{ padding: 6 }}><button style={{ ...btn, borderColor: C.accent }} disabled={busy} onClick={addLine}>+ Позиция</button></td>
+              <td colSpan={6} style={{ padding: 6 }}><button style={{ ...btn, borderColor: C.accent }} disabled={busy} onClick={addLine}>+ Позиция</button></td>
             </tr>
           )}
         </tbody>

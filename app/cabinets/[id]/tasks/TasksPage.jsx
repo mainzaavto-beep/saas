@@ -63,14 +63,14 @@ const ICONS = {
   left: <path d="M12.5 4.5L7 10l5.5 5.5" />,
   right: <path d="M7.5 4.5L13 10l-5.5 5.5" />,
 };
-function Ic({ n, s = 16 }) {
+export function Ic({ n, s = 16 }) {
   return (
     <svg width={s} height={s} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7"
       strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flex: "none" }}>{ICONS[n]}</svg>
   );
 }
 
-const CSS = `
+export const CSS = `
 .tk{--bc:var(--accent);display:flex;gap:16px;height:calc(100vh - var(--tk-top,150px) - 24px);min-height:460px;font-size:14px;color:var(--ink)}
 .tk *{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--ink) 18%,transparent) transparent}
 .tk button,.tk input,.tk textarea,.tk select{font-family:inherit}
@@ -323,9 +323,9 @@ const CSS = `
 }
 `;
 
-function Ava({ m, size = "" }) {
+export function Ava({ m, size = "" }) {
   if (!m) return null;
-  return <span className={"tk-ava " + size} style={{ "--ac": avaColor(m.id) }} title={m.name}>{initials(m.name)}</span>;
+  return <span className={"tk-ava " + size} style={{ "--ac": m.color || avaColor(m.id) }} title={m.name}>{initials(m.name)}</span>;
 }
 
 // Всплывающее меню: живёт внутри .tk-popw рядом со своей кнопкой; клик мимо и Esc — закрывают.
@@ -343,7 +343,7 @@ function Pop({ onClose, className = "", children }) {
   return <div ref={ref} className={"tk-pop " + className}>{children}</div>;
 }
 
-async function api(cabinetId, body) {
+export async function api(cabinetId, body) {
   const r = await fetch(`/api/cabinets/${cabinetId}/tasks`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
@@ -590,7 +590,7 @@ function LabelsEdit({ value, disabled, onChange }) {
 }
 
 // ── Панель задачи ─────────────────────────────────────────────────────────
-function TaskPanel({ cabinetId, taskId, board, columns, members, me, today, canEdit, onClose, onChanged, setError }) {
+export function TaskPanel({ cabinetId, taskId, board, columns, members, me, today, canEdit, onClose, onChanged, setError }) {
   const [d, setD] = useState(null);
   const [msg, setMsg] = useState("");
   const [check, setCheck] = useState("");
@@ -784,7 +784,7 @@ function TaskPanel({ cabinetId, taskId, board, columns, members, me, today, canE
                   return (
                     <div key={r.key} className={"tk-m" + (mine ? " me" : "") + (r.first ? " first" : "")}>
                       {!mine && (r.first ? <Ava m={who || { id: m.userId, name: "?" }} /> : <span className="gap" />)}
-                      <div className="tk-bub" style={{ "--ac": avaColor(m.userId) }}>
+                      <div className="tk-bub" style={{ "--ac": byId[m.userId]?.color || avaColor(m.userId) }}>
                         {!mine && r.first && <span className="who">{who?.name || "Бывший сотрудник"}</span>}
                         <span className="x">{m.body}</span><time>{m.at.slice(6)}</time>
                       </div>

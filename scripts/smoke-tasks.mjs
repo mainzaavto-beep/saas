@@ -84,6 +84,26 @@ try {
   check('удалить пустую колонку', (await call(own, 'POST', { action: 'column_delete', id: c1.id })).status === 200);
   check('400: неизвестное действие', (await call(own, 'POST', { action: 'nope' })).status === 400);
 
+  // Календарь («Команда → Календарь»): задачи со сроком всех досок на сетке месяца.
+  let cal = await call(own, 'GET', null, '?calendar=2026-12');
+  const ct = cal.data.tasks?.find((x) => x.id === tid);
+  check('календарь: 200, месяц из ссылки', cal.status === 200 && cal.data.month === '2026-12', cal.data?.month);
+  check('календарь: задача со сроком — на своей дате', ct && ct.dueDate === '2026-12-01' && ct.assigneeId === me && ct.boardId === bid
+    && ct.columnId === c2.id && typeof ct.isDone === 'boolean', ct);
+  check('календарь: задачи без срока нет', !cal.data.tasks.some((x) => x.id === t2.data.id));
+  check('календарь: колонки доски', cal.data.columns?.[bid]?.some((c) => c.id === c2.id), cal.data.columns?.[bid]);
+  const colors = (cal.data.members || []).map((m) => m.color);
+  check('календарь: у каждого участника свой цвет', colors.length > 0 && colors.every((c) => /^#[0-9A-F]{6}$/i.test(c))
+    && new Set(colors).size === Math.min(colors.length, 10), colors);
+  check('календарь: «без срока» считается по людям', cal.data.open?.some((o) => o.noDue > 0), cal.data.open);
+  check('календарь: перенос срока 200', (await call(own, 'POST', { action: 'task_update', id: tid, due_date: '2027-01-15' })).status === 200);
+  cal = await call(own, 'GET', null, '?calendar=2026-12');
+  check('календарь: ушла из декабря', !cal.data.tasks.some((x) => x.id === tid));
+  cal = await call(own, 'GET', null, '?calendar=2027-01');
+  check('календарь: появилась в январе', cal.data.tasks.find((x) => x.id === tid)?.dueDate === '2027-01-15');
+  cal = await call(own, 'GET', null, '?calendar=2026-13');
+  check('календарь: битый месяц → текущий', cal.status === 200 && cal.data.month === cal.data.today.slice(0, 7), cal.data?.month);
+
   const viewers = await query(`SELECT user_id FROM auth.memberships WHERE cabinet_id = $1 AND role = 'viewer' LIMIT 1`, [CAB]);
   if (viewers[0]) {
     const vc = await cookieFor(viewers[0].user_id);
@@ -94,6 +114,8 @@ try {
   check('доска в архив', (await call(own, 'POST', { action: 'board_archive', id: bid })).status === 200);
   g = await call(own, 'GET');
   check('архивной доски нет в списке', !g.data.boards.some((x) => x.id === bid), g.data.boards);
+  cal = await call(own, 'GET', null, '?calendar=2027-01');
+  check('календарь: задач архивной доски нет', !cal.data.tasks.some((x) => x.id === tid));
 } finally {
   await cleanup();
 }

@@ -134,9 +134,10 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
     const l = v.value;
     const r = await tenantQuery(
       `INSERT INTO tenant.purchase_order_lines (cabinet_id, order_id, platform, nm_id, product_id, label, variant, qty,
-         price_cny, weight_kg, photo_url, note)
-       VALUES (current_setting('app.cabinet_id')::bigint, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
-      [orderId, l.platform, l.nm_id, l.product_id, l.label, l.variant, l.qty, l.price_cny, l.weight_kg, l.photo_url, l.note]);
+         price_cny, weight_kg, photo_url, note, prod_dt, delivery_dt, stage)
+       VALUES (current_setting('app.cabinet_id')::bigint, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+      [orderId, l.platform, l.nm_id, l.product_id, l.label, l.variant, l.qty, l.price_cny, l.weight_kg, l.photo_url, l.note,
+        l.prod_dt, l.delivery_dt, l.stage]);
     await afterChange(orderId);
     return ok({ id: Number(r[0].id) });
   }
@@ -160,8 +161,10 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
     if (l.qty < shippedOf(cur.id)) return bad(`уже отправлено ${shippedOf(cur.id)} шт — меньше нельзя`);
     await tenantQuery(
       `UPDATE tenant.purchase_order_lines SET platform = $2, nm_id = $3, product_id = $4, label = $5, variant = $6,
-         qty = $7, price_cny = $8, weight_kg = $9, photo_url = $10, note = $11, updated_at = now() WHERE id = $1`,
-      [cur.id, l.platform, l.nm_id, l.product_id, l.label, l.variant, l.qty, l.price_cny, l.weight_kg, l.photo_url, l.note]);
+         qty = $7, price_cny = $8, weight_kg = $9, photo_url = $10, note = $11, prod_dt = $12, delivery_dt = $13,
+         stage = $14, updated_at = now() WHERE id = $1`,
+      [cur.id, l.platform, l.nm_id, l.product_id, l.label, l.variant, l.qty, l.price_cny, l.weight_kg, l.photo_url, l.note,
+        l.prod_dt, l.delivery_dt, l.stage]);
     await afterChange(orderId);
     return ok();
   }
@@ -173,6 +176,24 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
     await tenantQuery(`UPDATE tenant.purchase_order_lines SET deleted_at = now(), updated_at = now() WHERE id = $1`, [cur.id]);
     await afterChange(orderId);
     return ok();
+  }
+
+  // Одна дата сразу всем позициям заказа (миграция 078): пришло поле — ставим его всем живым строкам
+  // (пустое значение = вернуть расчёт по умолчанию); поле не пришло — не трогаем. Денег не касается.
+  if (action === "lines_dates") {
+    const sets = [], args = [orderId];
+    for (const k of ["prod_dt", "delivery_dt"]) {
+      if (b[k] === undefined) continue;
+      const v = b[k] == null || b[k] === "" ? null : String(b[k]).slice(0, 10);
+      if (v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) return bad("дата — ГГГГ-ММ-ДД или пусто");
+      args.push(v);
+      sets.push(`${k} = $${args.length}::date`);
+    }
+    if (!sets.length) return bad("укажите срок производства или дату доставки");
+    await tenantQuery(
+      `UPDATE tenant.purchase_order_lines SET ${sets.join(", ")}, updated_at = now()
+        WHERE order_id = $1 AND deleted_at IS NULL`, args);
+    return ok({ lines: lines.length });
   }
 
   // ---- оплаты ----

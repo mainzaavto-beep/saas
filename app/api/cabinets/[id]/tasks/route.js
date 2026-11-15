@@ -1,6 +1,8 @@
 // /api/cabinets/[id]/tasks — «Команда → Задачи» (12.11.2026, миграция 077).
 // GET                → { boards, members, role, me, today }  (+ board, columns, tasks при ?board=ID)
 // GET ?task=ID       → { task, checklist, messages }
+// GET ?calendar=YYYY-MM → { month, tasks, columns{boardId:[…]}, open[{who,noDue,late}], boards, members, role, me, today }
+//                      (календарь задач /tasks-calendar: задачи со сроком в сетке месяца, все неархивные доски)
 // POST (manager) { action, ... }:
 //   board_create {name,color,template} · board_update {id,name,color} · board_archive {id}
 //   column_create {board_id,name,color,is_done} · column_update {id,…} · column_delete {id} · column_move {id,dir}
@@ -10,7 +12,7 @@
 import { NextResponse } from "next/server";
 import { withCabinet } from "@/lib/withCabinet.js";
 import {
-  TaskInputError, boardInput, columnInput, taskPatch, messageInput, checklistInput,
+  TaskInputError, boardInput, columnInput, taskPatch, messageInput, checklistInput, monthInput, calendarRange,
 } from "@/lib/teamTasks.js";
 import * as D from "@/lib/teamTasksData.js";
 
@@ -33,6 +35,11 @@ export const GET = withCabinet(async (req, { cabinet, session }) => {
     const boards = await D.loadBoards();
     const members = await D.loadMembers(cabinet.cabinet_id);
     const out = { boards, members, role: cabinet.role, me: Number(session.user_id), today: mskToday() };
+    if (qp.has("calendar")) {
+      const month = monthInput(qp.get("calendar"), out.today);
+      const { from, to } = calendarRange(month);
+      return NextResponse.json({ ...out, month, ...(await D.loadCalendar(from, to, out.today)) });
+    }
     const want = qp.get("board") ? Number(qp.get("board")) : boards[0]?.id;
     const board = boards.find((b) => b.id === want) || boards[0];
     if (board) Object.assign(out, { board }, await D.loadBoard(board.id));

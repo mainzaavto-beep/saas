@@ -44,6 +44,18 @@ const badF = rows.filter((r) => {
   return want !== r.needQty;
 }).map((r) => `${r.key}: ${r.needQty}`);
 check('Закупить = ⌈скорость × 30 − остаток⌉ на каждой строке', badF.length === 0, badF);
+// «С учётом плана» (15.11.2026): третья цифра = та же формула, где к остатку добавлены заказанное и план.
+// План прежние две цифры не трогает; без плана третья равна второй.
+const needWith = (r, extra) => Math.max(0, Math.ceil(Math.round(r.velocity * 30 * 1e6) / 1e6 - (r.mpQty + r.ownQty + r.transitQty + extra)));
+const badO = rows.filter((r) => needWith(r, r.orderedQty) !== r.needQtyOrdered).map((r) => `${r.key}: ${r.needQtyOrdered}`);
+check('С учётом заказанного = ⌈скорость × 30 − (остаток + заказано)⌉', badO.length === 0, badO);
+const badP = rows.filter((r) => needWith(r, r.orderedQty + r.plannedQty) !== r.needQtyPlanned
+  || (r.plannedQty === 0 && r.needQtyPlanned !== r.needQtyOrdered)).map((r) => `${r.key}: ${r.needQtyPlanned}`);
+check('С учётом плана = ⌈скорость × 30 − (остаток + заказано + в плане)⌉; без плана = «с учётом заказанного»', badP.length === 0, badP);
+const sum = (f) => rows.reduce((a, r) => a + r[f], 0);
+check('итоги плана = Σ строк', pn.data.totals.plannedQty === sum('plannedQty') && pn.data.totals.needQtyPlanned === sum('needQtyPlanned'),
+  pn.data.totals);
+console.log(`      в плане ${pn.data.totals.plannedQty} шт, с учётом плана ${pn.data.totals.needQtyPlanned} шт, план без привязки ${pn.data.plannedUnlinked?.length ?? '—'} назв.`);
 
 const st = await get('stocks?vel=7');
 const byKey = new Map((st.data.items || []).map((it) => [`${it.platform}:${Number(it.sku)}`, it]));

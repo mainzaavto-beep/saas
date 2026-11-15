@@ -38,6 +38,8 @@ export default function PurchaseNeedPage({ cabinetId }) {
   const [q, setQ] = useState("");
   const [onlyBuy, setOnlyBuy] = useState(false);
   const [showUnlinked, setShowUnlinked] = useState(false);
+  const [showOrderedUnlinked, setShowOrderedUnlinked] = useState(false);
+  const [showPlannedUnlinked, setShowPlannedUnlinked] = useState(false);
   const { sort, toggle, apply } = useSort(null);
 
   useEffect(() => { const p = readPrefs(); setPrefs(p); setHorizonDraft(String(p.horizon)); }, []);
@@ -70,6 +72,8 @@ export default function PurchaseNeedPage({ cabinetId }) {
       needQty: (r) => r.needQty,
       needCost: (r) => r.needCost,
       needQtyOrdered: (r) => r.needQtyOrdered,
+      plannedQty: (r) => r.plannedQty,
+      needQtyPlanned: (r) => r.needQtyPlanned,
     });
   }, [data, q, onlyBuy, apply]);
 
@@ -133,6 +137,7 @@ export default function PurchaseNeedPage({ cabinetId }) {
         <Kpi label="Штук к закупке" value={num(t.needQty)} accent />
         <Kpi label="Сумма по себестоимости" value={money(t.needCost)} hint="Себестоимость позиции склада, иначе — со страницы «Себестоимость». Товары без себестоимости в сумму не входят." />
         <Kpi label="С учётом заказанного" value={`${num(t.needQtyOrdered)} шт · ${money(t.needCostOrdered)}`} hint="То же «Закупить», но заказанное у поставщика и ещё не принятое на ФФ (заказы на странице «Закупки») считается как уже едущее." />
+        <Kpi label="С учётом плана" value={`${num(t.needQtyPlanned)} шт · ${money(t.needCostPlanned)}`} hint="То же, что «С учётом заказанного», но ещё вычтены партии из «Производственного плана» (вписаны руками, ещё не заказаны)." />
       </div>
 
       <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 12, overflowX: "auto" }}>
@@ -143,17 +148,19 @@ export default function PurchaseNeedPage({ cabinetId }) {
               <SortTh colKey="mpQty" sort={sort} toggle={toggle} baseStyle={thR} title="Доступно на складах WB и Ozon (без резерва)">На МП, шт</SortTh>
               <SortTh colKey="ownQty" sort={sort} toggle={toggle} baseStyle={thR} title="Остаток позиций на «Остатки склад/ФФ»">Свой склад, шт</SortTh>
               <SortTh colKey="transitQty" sort={sort} toggle={toggle} baseStyle={thR} title="Возвраты от клиентов WB в пути + отгрузки на МП, ещё не принятые площадкой">В пути, шт</SortTh>
-              <SortTh colKey="orderedQty" sort={sort} toggle={toggle} baseStyle={thR} title="Заказано у поставщика («Закупки») и ещё не принято на «Доставлено на склад»: не отправлено + едет. Только позиции заказа с артикулом; черновики не считаются">Заказано, шт</SortTh>
+              <SortTh colKey="orderedQty" sort={sort} toggle={toggle} baseStyle={thR} title="Заказано у поставщика («Закупки») и ещё не принято на «Доставлено на склад»: не отправлено + едет. Позиции заказа с артикулом площадки либо привязанные через «Справочник артикулов» (тогда количество делится между привязанными артикулами по доле продаж); черновики не считаются">Заказано, шт</SortTh>
               <SortTh colKey="velocity" sort={sort} toggle={toggle} baseStyle={thR} title={`Заказы WB + Ozon за ${data.windowDays} полных дней ÷ ${data.windowDays}`}>Продаж/день</SortTh>
               <SortTh colKey="coverageDays" sort={sort} toggle={toggle} baseStyle={thR} title="(на МП + свой склад + в пути) ÷ продаж в день">Хватит на, дн</SortTh>
               <SortTh colKey="needQty" sort={sort} toggle={toggle} baseStyle={thR} title={`⌈продаж/день × ${horizon} − (на МП + свой склад + в пути)⌉, не меньше 0`}>Закупить, шт</SortTh>
               <SortTh colKey="needCost" sort={sort} toggle={toggle} baseStyle={thR}>Сумма, ₽</SortTh>
               <SortTh colKey="needQtyOrdered" sort={sort} toggle={toggle} baseStyle={thR} title={`⌈продаж/день × ${horizon} − (на МП + свой склад + в пути + заказано)⌉, не меньше 0`}>С учётом заказанного, шт</SortTh>
+              <SortTh colKey="plannedQty" sort={sort} toggle={toggle} baseStyle={thR} title="Партии из «Производственного плана», вписанные руками (ещё не заказаны). Название партии = артикул поставщика из «Справочника артикулов»; количество делится между привязанными артикулами площадок по доле продаж">В плане, шт</SortTh>
+              <SortTh colKey="needQtyPlanned" sort={sort} toggle={toggle} baseStyle={thR} title={`⌈продаж/день × ${horizon} − (на МП + свой склад + в пути + заказано + в плане)⌉, не меньше 0`}>С учётом плана, шт</SortTh>
             </tr>
           </thead>
           <tbody>
             {rows.length === 0 && (
-              <tr><td colSpan={10} style={{ padding: 24, textAlign: "center", color: C.muted }}>Нет товаров</td></tr>
+              <tr><td colSpan={12} style={{ padding: 24, textAlign: "center", color: C.muted }}>Нет товаров</td></tr>
             )}
             {rows.map((r) => (
               <tr key={r.key} style={{ borderTop: `1px solid ${soft("line", 60)}` }}>
@@ -184,6 +191,8 @@ export default function PurchaseNeedPage({ cabinetId }) {
                 <td style={{ ...tdRight, fontWeight: 800, color: r.needQty > 0 ? C.accent : C.faint }}>{r.needQty > 0 ? num(r.needQty) : "—"}</td>
                 <td style={{ ...tdRight, color: r.needQty > 0 ? C.ink : C.faint }}>{r.needQty > 0 ? money(r.needCost) : "—"}</td>
                 <td style={{ ...tdRight, fontWeight: 800, color: r.needQtyOrdered > 0 ? C.accent : C.faint }}>{r.needQtyOrdered > 0 ? num(r.needQtyOrdered) : "—"}</td>
+                <td style={{ ...tdRight, color: r.plannedQty ? C.ink : C.faint }}>{num(r.plannedQty)}</td>
+                <td style={{ ...tdRight, fontWeight: 800, color: r.needQtyPlanned > 0 ? C.accent : C.faint }}>{r.needQtyPlanned > 0 ? num(r.needQtyPlanned) : "—"}</td>
               </tr>
             ))}
           </tbody>
@@ -195,8 +204,57 @@ export default function PurchaseNeedPage({ cabinetId }) {
         {" "}<a href={`/cabinets/${cabinetId}/inventory`} style={{ color: C.accent }}>«Остатки склад/ФФ»</a>;
         {" "}непривязанные артикулы считаются отдельно, без остатка своего склада.
         {" "}«Заказано» берётся из заказов на странице{" "}<a href={`/cabinets/${cabinetId}/fin-purchases`} style={{ color: C.accent }}>«Закупки»</a>:
-        {" "}позиции заказа без артикула WB/Ozon не к чему привязать — привяжите артикул в заказе, чтобы учесть.
+        {" "}позиция с артикулом WB/Ozon считается на этот артикул, позиция, записанная названием, — через
+        {" "}<a href={`/cabinets/${cabinetId}/supplier-articles`} style={{ color: C.accent }}>«Справочник артикулов»</a>
+        {" "}(название позиции = артикул поставщика; количество делится между привязанными артикулами площадок по доле их продаж за выбранное окно).
+        {" "}«Закупить» заказанное не уменьшает — только «С учётом заказанного».
+        {" "}«В плане» — партии из{" "}<a href={`/cabinets/${cabinetId}/production-plan`} style={{ color: C.accent }}>«Производственного плана»</a>,
+        {" "}вписанные руками (ещё не заказаны): считаются по тому же справочнику и уменьшают только «С учётом плана».
       </p>
+
+      {data.orderedUnlinked?.length > 0 && (
+        <div style={{ marginTop: 14, padding: "10px 14px", border: `1px solid ${soft("warn", 40)}`, borderRadius: 10, background: soft("warn", 8) }}>
+          <button onClick={() => setShowOrderedUnlinked((v) => !v)} style={{ background: "none", border: "none", color: C.ink, cursor: "pointer", fontSize: 13, fontWeight: 700, padding: 0, textAlign: "left" }}>
+            {showOrderedUnlinked ? "▾" : "▸"} Заказано, но не привязано к артикулам площадок: {num(data.orderedUnlinked.reduce((a, u) => a + u.qty, 0))} шт
+            {" "}({data.orderedUnlinked.length} назв.) — в «С учётом заказанного» не входит
+          </button>
+          {showOrderedUnlinked && (
+            <>
+              <div style={{ margin: "8px 0 0", fontSize: 12.5, color: C.muted }}>
+                Заведите артикул поставщика с таким же названием и привяжите к нему артикулы WB/Ozon в
+                {" "}<a href={`/cabinets/${cabinetId}/supplier-articles`} style={{ color: C.accent }}>«Справочнике артикулов»</a> — заказанное попадёт в расчёт.
+              </div>
+              <ul style={{ margin: "6px 0 0", paddingLeft: 18, fontSize: 12.5, color: C.muted }}>
+                {data.orderedUnlinked.map((u) => (
+                  <li key={u.label}>{u.label} — {num(u.qty)} шт · {u.reason === "no_links" ? "в справочнике есть, площадки не привязаны (или привязан другой размер)" : "нет в справочнике"}</li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
+
+      {data.plannedUnlinked?.length > 0 && (
+        <div style={{ marginTop: 14, padding: "10px 14px", border: `1px solid ${soft("warn", 40)}`, borderRadius: 10, background: soft("warn", 8) }}>
+          <button onClick={() => setShowPlannedUnlinked((v) => !v)} style={{ background: "none", border: "none", color: C.ink, cursor: "pointer", fontSize: 13, fontWeight: 700, padding: 0, textAlign: "left" }}>
+            {showPlannedUnlinked ? "▾" : "▸"} В плане, но не привязано к артикулам площадок: {num(data.plannedUnlinked.reduce((a, u) => a + u.qty, 0))} шт
+            {" "}({data.plannedUnlinked.length} назв.) — в «С учётом плана» не входит
+          </button>
+          {showPlannedUnlinked && (
+            <>
+              <div style={{ margin: "8px 0 0", fontSize: 12.5, color: C.muted }}>
+                Партия плана считается на товар, когда её название совпадает с артикулом поставщика в
+                {" "}<a href={`/cabinets/${cabinetId}/supplier-articles`} style={{ color: C.accent }}>«Справочнике артикулов»</a>, а к нему привязаны артикулы WB/Ozon.
+              </div>
+              <ul style={{ margin: "6px 0 0", paddingLeft: 18, fontSize: 12.5, color: C.muted }}>
+                {data.plannedUnlinked.map((u) => (
+                  <li key={u.label}>{u.label} — {num(u.qty)} шт · {u.reason === "no_links" ? "в справочнике есть, площадки не привязаны (или привязан другой размер)" : "нет в справочнике"}</li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
 
       {data.unlinked?.length > 0 && (
         <div style={{ marginTop: 14, padding: "10px 14px", border: `1px solid ${soft("warn", 40)}`, borderRadius: 10, background: soft("warn", 8) }}>
