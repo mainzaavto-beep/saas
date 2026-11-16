@@ -13,6 +13,8 @@ import { loadOrder, loadOrderView, listOrders, refreshOrderStatus, paidRefs } fr
 import { syncOrderPayments, archiveOrderPayments } from "@/lib/paymentCalendarData.js";
 import { searchCatalog, catalogLabel, catalogPhoto } from "@/lib/catalogSearch.js";
 import { stripOwnerOnly } from "@/lib/purchaseOrderFiles.js";
+import { OWNER_ORDER_ACTIONS, stripSupplierSecrets } from "@/lib/supplierPrivacy.js";
+import { loadPrivacy, loadSuppliers, loadSupplier, ensureSupplierId } from "@/lib/suppliersData.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,23 +30,30 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   if (url.searchParams.get("catalog") === "1") {
     return NextResponse.json({ catalog: await searchCatalog(url.searchParams.get("q")) });
   }
+  // Поставщик и текст позиций — тайна владельца (16.11.2026): остальным условное имя и модель (lib/supplierPrivacy.js).
+  const ctx = await loadPrivacy(cabinet.role);
+  const owner = cabinet.role === "owner";
   const id = url.searchParams.get("id");
   if (id) {
     const v = await loadOrderView(id);
     if (!v) return bad("заказ не найден", 404);
     // Контакт поставщика — только владельцу (решение владельца 30.10.2026); документы заказа — отдельный
     // owner-only роут purchase-orders/files, сюда не попадают.
-    return NextResponse.json({ ...v, order: stripOwnerOnly(v.order, cabinet.role), role: cabinet.role });
+    const order = stripOwnerOnly({ ...v.order, supplier: ctx.supplier(v.order.supplier) }, cabinet.role);
+    return NextResponse.json({ ...v, order, lines: v.lines.map(ctx.entry), role: cabinet.role,
+      ...(owner ? { supplierOptions: await loadSuppliers() } : {}) });
   }
-  const items = await listOrders({
+  const needle = String(url.searchParams.get("supplier") || "").trim().toLowerCase();
+  const masked = (xs) => xs.map((x) => ({ ...x, supplier: ctx.supplier(x.supplier) }));
+  const items = masked(await listOrders({
     status: url.searchParams.get("status") || "",
-    supplier: url.searchParams.get("supplier") || "",
     category: url.searchParams.get("category") || "",
     closed: url.searchParams.get("closed") === "1",
-  });
-  const all = await listOrders({ closed: true });
+  })).filter((x) => !needle || String(x.supplier || "").toLowerCase().includes(needle) || String(x.order_no || "").toLowerCase().includes(needle));
+  const all = masked(await listOrders({ closed: true }));
   const uniq = (xs) => [...new Set(xs.filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
-  return NextResponse.json({ items, suppliers: uniq(all.map((x) => x.supplier)), categories: uniq(all.map((x) => x.category)), role: cabinet.role });
+  return NextResponse.json({ items, suppliers: uniq(all.map((x) => x.supplier)), categories: uniq(all.map((x) => x.category)), role: cabinet.role,
+    ...(owner ? { supplierOptions: await loadSuppliers() } : {}) });
 });
 
 // Позиция: подставить имя/фото карточки, если выбран артикул и текст пуст.
@@ -69,9 +78,19 @@ async function modelAlive(id) {
 export const POST = withCabinet(async (req, { session, cabinet }) => {
   const b = await req.json();
   const action = b?.action;
-  // Контакт поставщика пишет только владелец: менеджер поля не видит, и его правка шапки не должна
-  // ни затирать контакт, ни подменять его (update ниже берёт прежнее значение из order).
-  if (cabinet.role !== "owner" && b) delete b.supplier_contact;
+  // Заказы и состав позиций ведут владельцы (16.11.2026). Не-владелец не пишет поставщика, контакт, текст/модель/
+  // цену позиции: он видит их замаскированными, и сохранение формы не должно затирать настоящие значения.
+  if (cabinet.role !== "owner" && OWNER_ORDER_ACTIONS.includes(action)) return bad("заказы и позиции ведут владельцы", 403);
+  stripSupplierSecrets(b, cabinet.role);
+  // Владелец выбирает поставщика из справочника (supplier_id) или пишет имя — оно заводится в справочник.
+  if (cabinet.role === "owner" && b && (b.supplier_id != null || b.supplier !== undefined)) {
+    if (b.supplier_id != null && b.supplier_id !== "") {
+      const sup = await loadSupplier(b.supplier_id);
+      if (!sup) return bad("поставщик не найден в справочнике");
+      b.supplier = sup.name;
+    }
+    b.supplier_id = await ensureSupplierId(b.supplier);
+  }
 
   // Действие без order_id — до проверки order_id (грабля D10).
   if (action === "create") {
@@ -82,9 +101,10 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
     if (o.status === "closed") return bad("статус «Закрыт» ставится автоматически, когда всё принято");
     const r = await tenantQuery(
       `INSERT INTO tenant.purchase_orders (cabinet_id, order_no, supplier, supplier_contact, source_country, category,
-         note, order_dt, rate_cny, status, created_by)
-       VALUES (current_setting('app.cabinet_id')::bigint, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-      [o.order_no, o.supplier, o.supplier_contact, o.source_country, o.category, o.note, o.order_dt, o.rate_cny, o.status, session?.user_id ?? null]);
+         note, order_dt, rate_cny, status, created_by, supplier_id)
+       VALUES (current_setting('app.cabinet_id')::bigint, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+      [o.order_no, o.supplier, o.supplier_contact, o.source_country, o.category, o.note, o.order_dt, o.rate_cny, o.status, session?.user_id ?? null,
+        b.supplier_id ?? null]);
     return ok({ id: Number(r[0].id) });
   }
 
@@ -95,6 +115,8 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
   const { order, lines, shipments, shipmentLines } = bundle;
   // Оплаченные строки ДДС заказа — читаем под блокировкой заказа (Ruling 9).
   const paid = await paidRefs(orderId);
+  // Тексты ошибок про отправки называют позицию — не-владельцу её замаскированным именем.
+  const msgLines = cabinet.role === "owner" ? lines : lines.map((await loadPrivacy(cabinet.role)).entry);
 
   if (action === "update") {
     const v = validateOrderInput({ ...order, ...b });
@@ -106,8 +128,10 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
     }
     await tenantQuery(
       `UPDATE tenant.purchase_orders SET order_no = $2, supplier = $3, supplier_contact = $4, source_country = $5,
-         category = $6, note = $7, order_dt = $8, rate_cny = $9, status = $10, updated_at = now() WHERE id = $1`,
-      [orderId, o.order_no, o.supplier, o.supplier_contact, o.source_country, o.category, o.note, o.order_dt, o.rate_cny, o.status]);
+         category = $6, note = $7, order_dt = $8, rate_cny = $9, status = $10,
+         supplier_id = COALESCE($11, supplier_id), updated_at = now() WHERE id = $1`,
+      [orderId, o.order_no, o.supplier, o.supplier_contact, o.source_country, o.category, o.note, o.order_dt, o.rate_cny, o.status,
+        b.supplier_id ?? null]);
     await afterChange(orderId);
     return ok();
   }
@@ -251,7 +275,7 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
     const s = v.value;
     const newLines = s.lines ?? defaultShipmentLines(lines, shipmentLines);
     if (!newLines.length) return bad("всё уже отправлено — нечего добавить в отправку");
-    const err = checkShipQty(lines, shipmentLines, newLines, null);
+    const err = checkShipQty(msgLines, shipmentLines, newLines, null);
     if (err) return bad(err);
     const r = await tenantQuery(
       `INSERT INTO tenant.purchase_shipments (cabinet_id, order_id, shipment_no, carrier, ship_dt, eta, arrived_dt,
@@ -281,7 +305,7 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
       // Прибывшая отправка уже на приёмке в «Доставлено на склад» — состав там фиксируется по строкам.
       if (cur.status !== "transit") return bad("отправка уже прибыла — состав меняется до прибытия (верните «в пути»)");
       if (!s.lines.length) return bad("в отправке должна быть хотя бы одна позиция");
-      const err = checkShipQty(lines, shipmentLines, s.lines, cur.id);
+      const err = checkShipQty(msgLines, shipmentLines, s.lines, cur.id);
       if (err) return bad(err);
       await tenantQuery(`DELETE FROM tenant.purchase_shipment_lines WHERE shipment_id = $1`, [cur.id]);
       for (const x of s.lines) {

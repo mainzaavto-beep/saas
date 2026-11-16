@@ -69,11 +69,13 @@ export default function OrderPage({ cabinetId, orderId }) {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 8 }}>
             {headFields.map(([k, l, type]) => (
               <label key={k} style={{ fontSize: 12, color: C.muted }}>{l}
-                <input key={`${k}:${order[k] ?? ""}`} type={type || "text"} defaultValue={order[k] ?? ""} disabled={!canEdit || busy}
+                <input key={`${k}:${order[k] ?? ""}`} type={type || "text"} defaultValue={order[k] ?? ""}
+                  disabled={!canEdit || busy || (k === "supplier" && !isOwner)} list={k === "supplier" && isOwner ? "po-supplier-options" : undefined}
                   style={{ ...inp, width: "100%", display: "block" }}
                   onBlur={(e) => { const v = e.target.value; if (v !== String(order[k] ?? "")) post("update", { [k]: v }); }} />
               </label>
             ))}
+            {isOwner && <datalist id="po-supplier-options">{(d.supplierOptions || []).map((s) => <option key={s.id} value={s.name}>{s.alias}</option>)}</datalist>}
             <label style={{ fontSize: 12, color: C.muted }}>Статус
               <select value={order.status} disabled={!canEdit || busy || order.status === "closed"} style={{ ...inp, width: "100%", display: "block" }}
                 onChange={(e) => post("update", { status: e.target.value })}>
@@ -95,7 +97,7 @@ export default function OrderPage({ cabinetId, orderId }) {
           <div>Себестоимость всего: <b>{nf0.format(calc.totalRub)} ₽</b>{calc.qty > 0 ? ` · ср. ${nf0.format(calc.totalRub / calc.qty)} ₽/шт` : ""}{calc.shippedQty < calc.qty ? " (оценка — отправлено не всё)" : ""}</div>
           <div>Отправлено {nf0.format(calc.shippedQty)} из {nf0.format(calc.qty)} · принято {nf0.format(calc.acceptedQty)}</div>
           {calc.shortageQty > 0 && <div style={{ color: C.neg }}>Недостача: {nf0.format(calc.shortageQty)} шт · {nf0.format(calc.shortageRub)} ₽</div>}
-          {canEdit && <button style={{ ...btn, marginTop: 8, color: C.neg, borderColor: C.neg }} disabled={busy}
+          {isOwner && <button style={{ ...btn, marginTop: 8, color: C.neg, borderColor: C.neg }} disabled={busy}
             onClick={async () => { if (confirm("Удалить заказ целиком? Плановые платежи уйдут из календаря.") && await post("delete")) window.location.href = `/cabinets/${cabinetId}/fin-purchases`; }}>Удалить заказ</button>}
         </div>
       </div>
@@ -104,7 +106,7 @@ export default function OrderPage({ cabinetId, orderId }) {
           {calc.warnings.map((w) => <div key={w}>⚠ {w}</div>)}
         </div>
       )}
-      <OrderLines cabinetId={cabinetId} d={d} post={post} busy={busy} canEdit={canEdit} />
+      <OrderLines cabinetId={cabinetId} d={d} post={post} busy={busy} canEdit={canEdit} isOwner={isOwner} />
       <OrderPayments d={d} post={post} busy={busy} canEdit={canEdit} />
       <OrderShipments d={d} post={post} busy={busy} canEdit={canEdit} />
       {isOwner && <OrderFiles cabinetId={cabinetId} orderId={orderId} />}

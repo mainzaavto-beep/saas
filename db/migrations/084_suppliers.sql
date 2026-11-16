@@ -82,4 +82,10 @@ UPDATE tenant.production_plan_items t SET supplier_id = s.id FROM tenant.supplie
 UPDATE tenant.purchases t SET supplier_id = s.id FROM tenant.suppliers s
  WHERE t.supplier_id IS NULL AND s.cabinet_id = t.cabinet_id AND s.deleted_at IS NULL AND lower(btrim(s.name)) = lower(btrim(t.supplier));
 
+-- ДДС строк заказов закупки: контрагент — условное имя (ДДС видят сотрудники). Дальше держит syncOrderPayments.
+UPDATE tenant.dds_movements m SET counterparty = s.alias, updated_at = now()
+  FROM tenant.purchase_orders o JOIN tenant.suppliers s ON s.cabinet_id = o.cabinet_id AND s.id = o.supplier_id
+ WHERE m.cabinet_id = o.cabinet_id AND m.source_kind = 'purchase' AND m.source_ref LIKE 'order:' || o.id || ':%'
+   AND m.counterparty IS DISTINCT FROM s.alias;
+
 COMMIT;

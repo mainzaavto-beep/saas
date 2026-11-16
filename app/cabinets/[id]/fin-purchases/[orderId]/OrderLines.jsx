@@ -11,7 +11,10 @@ const nf2 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 const EMPTY = { label: "", variant: "", qty: "", price_cny: "", weight_kg: "" };
 
 // Позиции заказа: товар (артикул WB/Ozon или текст), вариант, кол-во, цена ¥, вес; себестоимость — из calc.
-export default function OrderLines({ cabinetId, d, post, busy, canEdit }) {
+export default function OrderLines({ cabinetId, d, post, busy, canEdit, isOwner }) {
+  // Состав позиций (текст, модель, артикул, цена, добавить/копировать/удалить) ведут владельцы (16.11.2026):
+  // сотрудник видит текст позиции замаскированным (модель или «Товар без модели»), правит этапы, даты, кол-во.
+  const canLine = canEdit && isOwner;
   const [add, setAdd] = useState(EMPTY);
   const [pick, setPick] = useState(null);      // выбранный артикул для новой строки
   const [picking, setPicking] = useState(null); // 'new' | line id
@@ -42,17 +45,17 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit }) {
   const modelTag = (l) => {
     const chosen = l.article_id ? byId.get(Number(l.article_id)) : null;
     const found = chosen || match(l);
-    const open = () => canEdit && setModeling(l.id);
+    const open = () => canLine && setModeling(l.id);
     return (
       <span style={{ marginLeft: 6, fontSize: 12, whiteSpace: "nowrap" }}>
         {chosen ? (
-          <span title="модель выбрана из справочника" style={{ color: C.accent, fontWeight: 600, cursor: canEdit ? "pointer" : "default" }} onClick={open}>◆ {chosen.code}</span>
+          <span title="модель выбрана из справочника" style={{ color: C.accent, fontWeight: 600, cursor: canLine ? "pointer" : "default" }} onClick={open}>◆ {chosen.code}</span>
         ) : found ? (
-          <span title="модель найдена по названию или карточке — нажмите, чтобы выбрать явно" style={{ color: C.muted, cursor: canEdit ? "pointer" : "default" }} onClick={open}>≈ {found.code}</span>
+          <span title="модель найдена по названию или карточке — нажмите, чтобы выбрать явно" style={{ color: C.muted, cursor: canLine ? "pointer" : "default" }} onClick={open}>≈ {found.code}</span>
         ) : models ? (
-          <span style={{ color: C.muted, cursor: canEdit ? "pointer" : "default" }} onClick={open}>＋ модель</span>
+          <span style={{ color: C.muted, cursor: canLine ? "pointer" : "default" }} onClick={open}>＋ модель</span>
         ) : null}
-        {chosen && canEdit && <span title="не из справочника — сопоставлять по названию" style={{ color: C.muted, cursor: "pointer", marginLeft: 4 }}
+        {chosen && canLine && <span title="не из справочника — сопоставлять по названию" style={{ color: C.muted, cursor: "pointer", marginLeft: 4 }}
           onClick={() => post("line_update", { id: l.id, article_id: null })}>×</span>}
       </span>
     );
@@ -120,8 +123,8 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit }) {
               <tr key={l.id} style={{ borderBottom: `1px solid ${soft("line", 50)}` }}>
                 <td style={{ padding: 6, position: "relative" }}>
                   {l.photo && <img src={l.photo} alt="" style={{ width: 28, height: 28, objectFit: "cover", borderRadius: 4, verticalAlign: "middle", marginRight: 6 }} />}
-                  {cell(l, "label", 220)}
-                  <span style={{ color: C.muted, marginLeft: 6, cursor: canEdit ? "pointer" : "default" }} onClick={() => canEdit && setPicking(l.id)}>
+                  {canLine ? cell(l, "label", 220) : <span style={{ display: "inline-block", minWidth: 220 }}>{l.label}</span>}
+                  <span style={{ color: C.muted, marginLeft: 6, cursor: canLine ? "pointer" : "default" }} onClick={() => canLine && setPicking(l.id)}>
                     {l.platform === "wb" ? `WB ${l.nm_id}` : l.platform === "ozon" ? `Ozon ${l.article || l.product_id}` : "＋ артикул"}
                   </span>
                   {modelTag(l)}
@@ -140,7 +143,7 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit }) {
                 </td>
                 <td style={{ padding: 6 }}>{cell(l, "variant", 80)}</td>
                 <td style={{ padding: 6, textAlign: "right" }}>{cell(l, "qty", 70, "number")}</td>
-                <td style={{ padding: 6, textAlign: "right" }}>{cell(l, "price_cny", 80)}</td>
+                <td style={{ padding: 6, textAlign: "right" }}>{canLine ? cell(l, "price_cny", 80) : nf2.format(l.price_cny || 0)}</td>
                 <td style={{ padding: 6, textAlign: "right" }}>{cell(l, "weight_kg", 70)}</td>
                 <td style={{ padding: 6 }}>{dateCell(l, "prod_dt", dt.prodDt, dt.prodDefault)}</td>
                 <td style={{ padding: 6 }}>{dateCell(l, "delivery_dt", dt.deliveryDt, dt.deliveryDefault)}</td>
@@ -154,15 +157,15 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit }) {
                   {c.surplus > 0 && <div style={{ color: C.muted, fontSize: 11 }}>излишек {c.surplus}</div>}
                 </td>
                 <td style={{ padding: 6, whiteSpace: "nowrap" }}>
-                  {canEdit && <button title="Ещё размер/цвет" style={btn} disabled={busy}
+                  {canLine && <button title="Ещё размер/цвет" style={btn} disabled={busy}
                     onClick={() => { const v = prompt("Вариант (размер/цвет) новой строки", ""); if (v != null) post("line_copy", { id: l.id, variant: v }); }}>⧉</button>}
-                  {canEdit && <button title="Удалить" style={{ ...btn, marginLeft: 4 }} disabled={busy}
+                  {canLine && <button title="Удалить" style={{ ...btn, marginLeft: 4 }} disabled={busy}
                     onClick={() => confirm(`Удалить «${l.label}»?`) && post("line_delete", { id: l.id })}>✕</button>}
                 </td>
               </tr>
             );
           })}
-          {canEdit && (
+          {canLine && (
             <tr>
               <td style={{ padding: 6, position: "relative" }}>
                 <input value={add.label} onChange={(e) => setAdd({ ...add, label: e.target.value })}

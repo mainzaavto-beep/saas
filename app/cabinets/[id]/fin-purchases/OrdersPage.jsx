@@ -70,7 +70,7 @@ export default function OrdersPage({ cabinetId }) {
               {(data?.categories || []).map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
             <label style={{ fontSize: 13 }}><input type="checkbox" checked={f.closed} onChange={(e) => setF({ ...f, closed: e.target.checked })} /> закрытые</label>
-            {canEdit && <button onClick={createOrder} style={{ ...inp, marginLeft: "auto", cursor: "pointer", borderColor: C.accent }}>+ Заказ</button>}
+            {data?.role === "owner" && <button onClick={createOrder} style={{ ...inp, marginLeft: "auto", cursor: "pointer", borderColor: C.accent }}>+ Заказ</button>}
           </div>
           {err && <div style={{ color: C.neg, marginBottom: 12 }}>Ошибка: {err}</div>}
           {!data && !err && <div style={{ color: C.muted }}>Загрузка…</div>}
