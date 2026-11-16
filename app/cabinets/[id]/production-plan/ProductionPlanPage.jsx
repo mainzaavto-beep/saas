@@ -222,6 +222,8 @@ export default function ProductionPlanPage({ cabinetId }) {
   }, [grid]);
 
   const canEdit = !!data && data.role !== "viewer";
+  // Будущие партии плана ведут только владельцы (16.11.2026); фото товара может ставить и сотрудник.
+  const canPlan = data?.role === "owner";
   const photos = data?.photos || {}, catalogPhotos = data?.catalogPhotos || {};
 
   async function post(body) {
@@ -280,7 +282,7 @@ export default function ProductionPlanPage({ cabinetId }) {
     borderLeft: `1px solid ${soft("line", 40)}` });
   const cellTd = (cells, col, g, s) => {
     const c = cells[col.key];
-    const clickable = canEdit || !!c;
+    const clickable = canPlan || !!c;
     return (
       <td key={col.key} className={clickable ? "pp-cell" : undefined} onClick={clickable ? () => openCell(g, s, col) : undefined}
         style={{ ...td, textAlign: "center", background: colBg(col), borderLeft: `1px solid ${soft("line", 40)}`,
@@ -365,7 +367,7 @@ export default function ProductionPlanPage({ cabinetId }) {
         <button onClick={() => setOpen(allOpen ? new Set() : new Set(grid.groups.map((g) => g.key)))} style={{ ...inp, cursor: "pointer" }}>
           {allOpen ? "Свернуть размеры" : "Развернуть размеры"}
         </button>
-        {canEdit && <button onClick={() => { setNonce((n) => n + 1); setModal({ kind: "new" }); }}
+        {canPlan && <button onClick={() => { setNonce((n) => n + 1); setModal({ kind: "new" }); }}
           style={{ ...inp, cursor: "pointer", marginLeft: "auto", background: soft("accent", 18), borderColor: C.accent }}>+ Партия в план</button>}
       </div>
 
@@ -515,17 +517,17 @@ export default function ProductionPlanPage({ cabinetId }) {
               <div style={{ marginBottom: 12 }}>
                 <div style={{ fontSize: 12, color: C.muted, marginBottom: 2 }}>В плане (ещё не заказано)</div>
                 {mPlans.map((e) => (
-                  <PlanRow key={`${e.id}:${e.qty}:${e.ownProdDt}:${e.ownDeliveryDt}:${e.variant}:${e.note}`} e={e} canEdit={canEdit} busy={busy}
+                  <PlanRow key={`${e.id}:${e.qty}:${e.ownProdDt}:${e.ownDeliveryDt}:${e.variant}:${e.note}`} e={e} canEdit={canPlan} busy={busy}
                     onSave={(body) => post({ action: "update", ...body })}
                     onDelete={(x) => { if (confirm(`Убрать из плана: ${x.label}${x.variant ? ` · ${x.variant}` : ""}, ${x.qty} шт?`)) post({ action: "delete", id: x.planId }); }} />
                 ))}
-                {canEdit && <div style={{ color: C.muted, fontSize: 12, marginTop: 4 }}>Когда партия заказана и появилась в «Заказах» — уберите её из плана, иначе она посчитается дважды.</div>}
+                {canPlan && <div style={{ color: C.muted, fontSize: 12, marginTop: 4 }}>Когда партия заказана и появилась в «Заказах» — уберите её из плана, иначе она посчитается дважды.</div>}
               </div>
             )}
 
-            {m && !mOrders.length && !mPlans.length && !canEdit && <div style={{ color: C.muted, fontSize: 13 }}>В этой ячейке пусто.</div>}
+            {m && !mOrders.length && !mPlans.length && !canPlan && <div style={{ color: C.muted, fontSize: 13 }}>В этой ячейке пусто.</div>}
 
-            {canEdit && (
+            {canPlan && (
               <div>
                 {m && <div style={{ fontSize: 12, color: C.muted, marginBottom: 6 }}>Добавить в план</div>}
                 <PlanForm key={`${m ? `${m.groupKey}|${m.sizeKey}|${m.colKey}` : "new"}:${nonce}`}

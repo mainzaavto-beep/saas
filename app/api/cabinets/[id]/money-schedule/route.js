@@ -13,6 +13,7 @@ import { orderEntries, planEntries } from "@/lib/productionPlan.js";
 import { loadPlanItems, loadPlanPhotos } from "@/lib/productionPlanData.js";
 import { orderOutflows, unitCostByGroup, planOutflows, validateProductInput, PAYOUT_LAG_DAYS } from "@/lib/moneySchedule.js";
 import { loadOrderMovements, loadProductSettings, setProductSettings } from "@/lib/moneyScheduleData.js";
+import { loadPrivacy } from "@/lib/suppliersData.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,14 +39,28 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     if (p) catalogPhotos[`a:${a.id}`] = p;
     if (a.photo) photos[`a:${a.id}`] = a.photo; // фото модели из справочника — первым (16.11.2026)
   }
+  // Поставщик, текст позиций и ключи l:<текст> — тайна владельца: остальным маска (lib/supplierPrivacy.js).
+  const ctx = await loadPrivacy(cabinet.role, { directory });
+  if (!ctx.owner) {
+    for (const xs of [outflows, qtyEntries, plan.missing]) xs.splice(0, xs.length, ...xs.map(ctx.entry));
+  }
   const suppliers = [...new Set([...outflows, ...qtyEntries].map((e) => e.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
-  return NextResponse.json({ ok: true, outflows, qtyEntries, settings, planNoCost: plan.missing, photos, catalogPhotos, today,
+  return NextResponse.json({ ok: true, outflows, qtyEntries, settings: ctx.keys(settings), planNoCost: plan.missing, photos: ctx.keys(photos), catalogPhotos, today,
     suppliers, lag: PAYOUT_LAG_DAYS, role: cabinet.role });
 });
 
-export const POST = withCabinet(async (req, { session }) => {
+export const POST = withCabinet(async (req, { session, cabinet }) => {
   const b = await req.json().catch(() => ({}));
   if (b?.action !== "product_set") return bad("unknown action");
+  if (cabinet.role !== "owner") {
+    // Сотрудник видит товар под ключом h:<HMAC> — переводим обратно в l:<текст> по известным товарам кабинета.
+    const directory = await loadDirectory();
+    const { rows } = buildItems(await loadAllBundles(), { today: todayMsk(), directory });
+    const known = [...orderEntries(rows), ...planEntries(await loadPlanItems(), directory)].map((e) => e.groupKey);
+    const key = (await loadPrivacy(cabinet.role, { directory })).unkey(b.key, known);
+    if (!key) return bad("товар не найден");
+    b.key = key;
+  }
   const v = validateProductInput(b);
   if (!v.ok) return bad(v.error);
   await setProductSettings(v.value, session?.user_id);

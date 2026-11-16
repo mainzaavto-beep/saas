@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { tenantQuery, DatabaseSync } from "@/lib/db.js";
 import { withCabinet } from "@/lib/withCabinet.js";
 import { computeExcel, balanceDueRub, numOr, round2 } from "@/lib/purchaseCalc.js";
+import { loadPrivacy, loadSuppliers } from "@/lib/suppliersData.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,7 +34,13 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   const fromQ = url.searchParams.get("from") || "";
   const toQ = url.searchParams.get("to") || "";
   const supplierQ = url.searchParams.get("supplier") || "";
-  const vendorQ = url.searchParams.get("vendor") || "";
+  let vendorQ = url.searchParams.get("vendor") || "";
+  // Поставщик (в архиве там бывали WeChat-ID и телефоны) — тайна владельца: остальным условное имя
+  // (lib/supplierPrivacy.js); фильтр сотрудника приходит условным именем — переводим в настоящее.
+  const ctx = await loadPrivacy(cabinet.role);
+  if (!ctx.owner && vendorQ && vendorQ !== "__null__") {
+    vendorQ = (await loadSuppliers()).find((s) => s.alias === vendorQ)?.name || "__нет_такого_поставщика__";
+  }
   const statusQ = url.searchParams.get("status") || "";
   const categoryQ = url.searchParams.get("category") || "";
   const qQ = url.searchParams.get("q") || "";
@@ -158,6 +165,12 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     };
   });
 
+  if (!ctx.owner) {
+    for (const it of enriched) it.supplier = ctx.supplier(it.supplier);
+    const vm = new Map();
+    for (const v of vendors) { const k = v.v ? ctx.supplier(v.v) : ""; vm.set(k, (vm.get(k) || 0) + Number(v.n)); }
+    vendors.splice(0, vendors.length, ...[...vm].map(([v, n]) => ({ v, n })));
+  }
   return NextResponse.json({ items: enriched, totals, facets: { suppliers, vendors, statuses, categories } });
 });
 

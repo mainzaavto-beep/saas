@@ -7,6 +7,7 @@
 // Запуск: node scripts/smoke-purchase-orders.mjs [cabinetId=1] [baseUrl]
 import { readFileSync } from 'node:fs';
 import { sealData } from 'iron-session';
+import { supplierMark, supplierSweep } from './lib/smokeSuppliers.mjs';
 for (const line of readFileSync(new URL('../.env.local', import.meta.url), 'utf8').split('\n')) {
   const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*"?([^"\n]*)"?\s*$/);
   if (m && !process.env[m[1]]) process.env[m[1]] = m[2];
@@ -38,7 +39,9 @@ const admin = new pg.Client({ host: 'localhost', user: 'postgres', database: 'sa
 await admin.connect();
 let orderId = null;
 let paidRef = null;
+let supMark = null;
 try {
+  supMark = await supplierMark(admin, CAB);
   const c = await api(own, 'purchase-orders', 'POST', { action: 'create', supplier: '__smoke purchase-orders', rate_cny: 11.9, order_dt: '2026-10-01' });
   check('create → id', c.status === 200 && c.data.id > 0, c);
   orderId = c.data.id;
@@ -109,6 +112,7 @@ try {
     await admin.query(`DELETE FROM tenant.purchase_orders WHERE cabinet_id=$1 AND id=$2`, [CAB, orderId]);
     console.log(`уборка: заказ ${orderId} удалён`);
   }
+  await supplierSweep(admin, CAB, supMark);
   await admin.end();
 }
 console.log(failed ? `\n${failed} FAIL` : '\nALL PASS');

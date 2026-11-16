@@ -7,6 +7,7 @@
 // Запуск: PGPASSFILE=/root/.pgpass-admin node scripts/smoke-purchase-items.mjs [cabinetId=1] [baseUrl]
 import { readFileSync } from 'node:fs';
 import { sealData } from 'iron-session';
+import { supplierMark, supplierSweep } from './lib/smokeSuppliers.mjs';
 for (const line of readFileSync(new URL('../.env.local', import.meta.url), 'utf8').split('\n')) {
   const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*"?([^"\n]*)"?\s*$/);
   if (m && !process.env[m[1]]) process.env[m[1]] = m[2];
@@ -45,7 +46,9 @@ const before = await fingerprint();
 const dirBefore = (await admin.query(`SELECT count(*)::int AS n FROM tenant.supplier_articles WHERE cabinet_id = $1`, [CAB])).rows[0].n;
 
 let orderId = null;
+let supMark = null;
 try {
+  supMark = await supplierMark(admin, CAB);
   const c = await api(own, 'purchase-orders', 'POST', { action: 'create', supplier: '__smoke purchase-items', rate_cny: 11.9, order_dt: '2026-10-01' });
   check('заказ создан', c.status === 200 && c.data.id > 0, c);
   orderId = c.data.id;
@@ -224,6 +227,7 @@ try {
   const dirAfter = (await admin.query(`SELECT count(*)::int AS n FROM tenant.supplier_articles WHERE cabinet_id = $1`, [CAB])).rows[0].n;
   check(`существующие позиции кабинета не тронуты (${after.n} строк, ${after.qty} шт)`, before.n === after.n && before.qty === after.qty && before.h === after.h, { before, after });
   check('справочник после уборки — как до смоука', dirBefore === dirAfter, { dirBefore, dirAfter });
+  await supplierSweep(admin, CAB, supMark);
   await admin.end();
 }
 console.log(failed ? `\n${failed} FAIL` : '\nALL PASS');

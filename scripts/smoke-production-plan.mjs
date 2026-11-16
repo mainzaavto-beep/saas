@@ -5,6 +5,7 @@
 // сверяется до и после.
 import { readFileSync } from 'node:fs';
 import { sealData } from 'iron-session';
+import { supplierMark, supplierSweep } from './lib/smokeSuppliers.mjs';
 
 for (const line of readFileSync(new URL('../.env.local', import.meta.url), 'utf8').split('\n')) {
   const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*"?([^"\n]*)"?\s*$/);
@@ -61,7 +62,9 @@ const mine = (d) => (d.entries || []).filter((e) => e.source === 'plan' && e.lab
 const before = await fingerprint();
 const foreignBefore = await foreign();
 let viewerId = null, photoKey = null;
+let supMark = null;
 try {
+  supMark = await supplierMark(admin, CAB);
   // ── Чтение ─────────────────────────────────────────────────────────────────
   const g0 = await api(own, 'production-plan');
   check('GET → 200', g0.status === 200 && g0.data.ok === true, g0);
@@ -179,6 +182,7 @@ try {
   check(`позиции заказов кабинета не тронуты (${after.n} строк, ${after.qty} шт)`, before.n === after.n && before.qty === after.qty && before.h === after.h, { before, after });
   check('чужие партии плана, чужие фото и ДДС — как до смоука',
     JSON.stringify(foreignBefore) === JSON.stringify(foreignAfter), { foreignBefore, foreignAfter });
+  await supplierSweep(admin, CAB, supMark);
   await admin.end();
 }
 console.log(failed ? `\n${failed} FAIL` : '\nALL PASS');

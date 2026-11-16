@@ -11,6 +11,7 @@ import { loadAllBundles } from "@/lib/purchaseOrdersData.js";
 import { loadDirectory, carryOverLabelData } from "@/lib/purchaseItemsData.js";
 import { normLabel, directoryUsage, directoryConflict, validateArticleInput, validateAliasInput, validateLinkInput } from "@/lib/purchaseItems.js";
 import { validatePhotoInput } from "@/lib/productionPlan.js";
+import { ensureSupplierId } from "@/lib/suppliersData.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,19 +26,31 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   const { usage, unbound } = directoryUsage(directory, bundles);
   const items = directory.map((a) => ({ ...a, usage: usage.get(a.id) || { lines: 0, qty: 0, orders: 0 } }));
   const suppliers = [...new Set(bundles.map((b) => b.order.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
+  // Названия товара у фабрик, поставщики и тексты позиций заказов — тайна владельца (16.11.2026): сотрудник видит
+  // модель, фото и карточки WB/Ozon, но не алиасы, не блок «из заказов» и не список поставщиков.
+  if (cabinet.role !== "owner") {
+    return NextResponse.json({ ok: true, items: items.map(({ aliases, ...a }) => { void aliases; return { ...a, aliases: [] }; }),
+      unbound: [], suppliers: [], role: cabinet.role });
+  }
   return NextResponse.json({ ok: true, items, unbound, suppliers, role: cabinet.role });
 });
 
 async function insertAlias(articleId, alias) {
   await tenantQuery(
-    `INSERT INTO tenant.supplier_article_aliases (cabinet_id, article_id, supplier, code)
-     VALUES (current_setting('app.cabinet_id')::bigint, $1, $2, $3)`, [articleId, alias.supplier, alias.code]);
+    `INSERT INTO tenant.supplier_article_aliases (cabinet_id, article_id, supplier, code, supplier_id)
+     VALUES (current_setting('app.cabinet_id')::bigint, $1, $2, $3, $4)`,
+    [articleId, alias.supplier, alias.code, await ensureSupplierId(alias.supplier)]);
   await carryOverLabelData(articleId, alias.code);
 }
 
 export const POST = withCabinet(async (req, { cabinet }) => {
   const b = await req.json().catch(() => ({}));
   const action = b?.action;
+  // Названия у поставщиков ведут владельцы (16.11.2026); удаление модели стирает и её названия у фабрик — тоже владелец.
+  if (cabinet.role !== "owner") {
+    if (["alias_add", "alias_delete", "delete"].includes(action)) return bad("названия у поставщиков ведут владельцы", 403);
+    if (b) delete b.alias;
+  }
   const directory = await loadDirectory();
 
   // Действия без id модели — до проверки id.

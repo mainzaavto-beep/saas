@@ -5,6 +5,7 @@
 // Главная сверка — «одна цифра»: Σ платежей сетки по календарю = Σ строк платёжного календаря по заказам.
 import { readFileSync } from 'node:fs';
 import { sealData } from 'iron-session';
+import { supplierMark, supplierSweep } from './lib/smokeSuppliers.mjs';
 
 for (const line of readFileSync(new URL('../.env.local', import.meta.url), 'utf8').split('\n')) {
   const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*"?([^"\n]*)"?\s*$/);
@@ -53,7 +54,9 @@ const snapshot = async () => (await admin.query(
 const KEY = `l:__smoke-money ${Date.now()}`;
 const before = await snapshot();
 let viewerId = null;
+let supMark = null;
 try {
+  supMark = await supplierMark(admin, CAB);
   // ── Чтение ─────────────────────────────────────────────────────────────────
   const g0 = await api(own, 'money-schedule');
   check('GET → 200', g0.status === 200 && g0.data.ok === true, g0);
@@ -130,6 +133,7 @@ try {
   }
   const after = await snapshot();
   check('календарь, позиции заказов, план и чужие параметры — как до смоука', JSON.stringify(before) === JSON.stringify(after), { before, after });
+  await supplierSweep(admin, CAB, supMark);
   await admin.end();
 }
 console.log(failed ? `\n${failed} FAIL` : '\nALL PASS');

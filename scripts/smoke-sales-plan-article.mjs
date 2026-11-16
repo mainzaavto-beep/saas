@@ -4,6 +4,7 @@
 // модели к карточке WB (если у модели её не было). Остальные строки плана сверяются до и после.
 import { readFileSync } from 'node:fs';
 import { sealData } from 'iron-session';
+import { supplierMark, supplierSweep } from './lib/smokeSuppliers.mjs';
 
 for (const line of readFileSync(new URL('../.env.local', import.meta.url), 'utf8').split('\n')) {
   const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*"?([^"\n]*)"?\s*$/);
@@ -46,7 +47,9 @@ const fingerprint = async () => (await admin.query(
 
 let tempLinkId = null;
 const before = await fingerprint();
+let supMark = null;
 try {
+  supMark = await supplierMark(admin, CAB);
   const [art] = (await admin.query(
     `SELECT id, code FROM tenant.supplier_articles sa WHERE cabinet_id=$1 AND deleted_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM tenant.supplier_article_links k WHERE k.cabinet_id=sa.cabinet_id AND k.supplier_article_id=sa.id AND k.platform='wb')
@@ -111,6 +114,7 @@ try {
   console.log(`уборка: строк плана ${PERIOD} удалено ${d.rowCount}${tempLinkId ? ', временная привязка удалена' : ''}`);
   const after = await fingerprint();
   check(`остальные строки плана не тронуты (${after.n})`, before.n === after.n && before.h === after.h, { before, after });
+  await supplierSweep(admin, CAB, supMark);
   await admin.end();
 }
 console.log(failed ? `\n${failed} FAIL` : '\nALL PASS');

@@ -17,6 +17,7 @@ import { buildDeliveries, buildShipmentDeliveries, filterDeliveries, validateLin
 import { searchCatalog, catalogLabel, catalogPhoto } from "@/lib/catalogSearch.js";
 import { lockShipment, loadOrder, refreshOrderStatus } from "@/lib/purchaseOrdersData.js";
 import { validateLineInput } from "@/lib/purchaseOrders.js";
+import { loadPrivacy } from "@/lib/suppliersData.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -59,7 +60,11 @@ export const GET = withCabinet(async (req, { cabinet }) => {
        LEFT JOIN tenant.wb_articles a ON l.platform = 'wb' AND a.cabinet_id = l.cabinet_id AND a.nm_id = l.nm_id
        LEFT JOIN tenant.ozon_products o ON l.platform = 'ozon' AND o.cabinet_id = l.cabinet_id AND o.product_id = l.product_id
       ORDER BY sl.shipment_id, sl.id`, []);
-  const shipItems = buildShipmentDeliveries(ships, shipLines);
+  // Поставщик и текст позиций — тайна владельца: остальным условное имя и модель (lib/supplierPrivacy.js);
+  // поиск ниже идёт уже по замаскированному тексту.
+  const ctx = await loadPrivacy(cabinet.role);
+  const shipItems = buildShipmentDeliveries(ctx.owner ? ships : ships.map((s) => ({ ...s, supplier: ctx.supplier(s.supplier) })),
+    ctx.owner ? shipLines : shipLines.map(ctx.entry));
   for (const it of shipItems) totals[it.status]++;
   const filtered = filterDeliveries([...shipItems, ...items], { status: url.searchParams.get("status") || "all", q: url.searchParams.get("q") || "" });
   return NextResponse.json({ items: filtered, totals, role: cabinet.role });

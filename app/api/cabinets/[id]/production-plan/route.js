@@ -13,6 +13,7 @@ import { orderEntries, planEntries, validatePlanInput, validatePhotoInput, PLAN_
 import {
   loadPlanItems, loadPlanPhotos, lockPlanItem, insertPlanItem, updatePlanItem, deletePlanItem, setPlanPhoto, clearPlanPhoto,
 } from "@/lib/productionPlanData.js";
+import { loadPrivacy, ensureSupplierId } from "@/lib/suppliersData.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,7 +39,9 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   const items = await loadPlanItems();
   const photos = await loadPlanPhotos();
   const { rows } = buildItems(bundles, { today, directory });
-  const entries = [...orderEntries(rows), ...planEntries(items, directory)];
+  // Поставщик, текст позиций/партий и ключи l:<текст> — тайна владельца: остальным маска (lib/supplierPrivacy.js).
+  const ctx = await loadPrivacy(cabinet.role, { directory });
+  const entries = [...orderEntries(rows), ...planEntries(items, directory)].map(ctx.entry);
   // Фото из привязок справочника — запасное, когда своего фото у товара нет.
   const catalogPhotos = {};
   for (const a of directory) {
@@ -47,13 +50,28 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     if (a.photo) photos[`a:${a.id}`] = a.photo; // фото модели из справочника — первым (16.11.2026)
   }
   const suppliers = [...new Set(entries.map((e) => e.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
-  const articles = directory.map((a) => ({ code: a.code, supplier: a.supplier }));
-  return NextResponse.json({ ok: true, entries, photos, catalogPhotos, today, suppliers, articles, role: cabinet.role });
+  const articles = directory.map((a) => ({ code: a.code }));
+  return NextResponse.json({ ok: true, entries, photos: ctx.keys(photos), catalogPhotos, today, suppliers, articles, role: cabinet.role });
 });
 
-export const POST = withCabinet(async (req, { session }) => {
+// Известные ключи товаров l:<текст> кабинета — перевести замаскированный h:-ключ сотрудника обратно.
+async function knownLabelKeys() {
+  const today = todayMsk();
+  const directory = await loadDirectory();
+  const { rows } = buildItems(await loadAllBundles(), { today, directory });
+  return [...orderEntries(rows), ...planEntries(await loadPlanItems(), directory)].map((e) => e.groupKey);
+}
+
+export const POST = withCabinet(async (req, { session, cabinet }) => {
   const b = await req.json().catch(() => ({}));
   const action = b?.action;
+  // Будущие партии плана (товар и поставщик) ведут только владельцы — решение владельца 16.11.2026.
+  if (cabinet.role !== "owner" && ["create", "update", "delete"].includes(action)) return bad("партии плана ведут владельцы", 403);
+  if (cabinet.role !== "owner" && (action === "photo_set" || action === "photo_clear")) {
+    const key = (await loadPrivacy(cabinet.role)).unkey(b.key, await knownLabelKeys());
+    if (!key) return bad("товар не найден");
+    b.key = key;
+  }
 
   // Действия без id партии — до проверки id.
   if (action === "create") {
@@ -68,7 +86,8 @@ export const POST = withCabinet(async (req, { session }) => {
       values.push(v.value);
     }
     const ids = [];
-    for (const v of values) ids.push(await insertPlanItem(v, session?.user_id));
+    const supplierId = await ensureSupplierId(values[0]?.supplier);
+    for (const v of values) ids.push(await insertPlanItem({ ...v, supplier_id: supplierId }, session?.user_id));
     return ok({ ids });
   }
 
@@ -100,7 +119,7 @@ export const POST = withCabinet(async (req, { session }) => {
     const v = validatePlanInput({ label: pick("label"), variant: pick("variant"), qty: pick("qty"), supplier: pick("supplier"),
       note: pick("note"), prod_dt: pick("prod_dt"), delivery_dt: pick("delivery_dt") });
     if (!v.ok) return bad(v.error);
-    await updatePlanItem(id, v.value);
+    await updatePlanItem(id, { ...v.value, supplier_id: await ensureSupplierId(v.value.supplier) });
     return ok();
   }
 

@@ -6,6 +6,7 @@
 // Запуск: PGPASSFILE=/root/.pgpass-admin node scripts/smoke-purchase-order-files.mjs [cabinetId=1] [baseUrl]
 import { readFileSync } from 'node:fs';
 import { sealData } from 'iron-session';
+import { supplierMark, supplierSweep } from './lib/smokeSuppliers.mjs';
 for (const line of readFileSync(new URL('../.env.local', import.meta.url), 'utf8').split('\n')) {
   const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*"?([^"\n]*)"?\s*$/);
   if (m && !process.env[m[1]]) process.env[m[1]] = m[2];
@@ -40,7 +41,9 @@ const { default: pg } = await import('pg');
 const admin = new pg.Client({ host: 'localhost', user: 'postgres', database: 'saas' });
 await admin.connect();
 let orderId = null, mgrId = null;
+let supMark = null;
 try {
+  supMark = await supplierMark(admin, CAB);
   const [m] = (await admin.query(`INSERT INTO auth.users (email, password_hash, name, email_verified_at)
     VALUES ($1, 'x', '__smoke mgr', now()) RETURNING user_id`, [`__smoke_po_files_${Date.now()}@sysell`])).rows;
   mgrId = m.user_id;
@@ -107,6 +110,7 @@ try {
     await admin.query(`DELETE FROM auth.users WHERE user_id=$1`, [mgrId]);
     console.log(`уборка: временный менеджер ${mgrId} удалён`);
   }
+  await supplierSweep(admin, CAB, supMark);
   await admin.end();
 }
 console.log(failed ? `\n${failed} FAIL` : '\nALL PASS');

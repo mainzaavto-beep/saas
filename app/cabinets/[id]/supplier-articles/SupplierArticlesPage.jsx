@@ -52,6 +52,8 @@ export default function SupplierArticlesPage({ cabinetId }) {
   }, [data, q]);
 
   const canEdit = !!data && data.role !== "viewer";
+  // Названия у поставщиков и удаление модели — только владелец (16.11.2026): сотрудникам сервер их не отдаёт.
+  const isOwner = data?.role === "owner";
 
   async function post(action, body) {
     setBusy(true);
@@ -172,14 +174,15 @@ export default function SupplierArticlesPage({ cabinetId }) {
                 </td>
                 <td style={td}>{cell(a, "name", 200, "—")}</td>
                 <td style={td}>
+                  {!isOwner && <span style={{ color: C.muted, fontSize: 12 }}>🔒 видят владельцы</span>}
                   {a.aliases.map((x) => (
                     <span key={x.id} style={chip("accent")}>
                       {x.supplier && <span style={{ color: C.muted }}>{x.supplier} —</span>}{x.code}
-                      {canEdit && <span title="Убрать" style={{ cursor: "pointer", color: C.muted }}
+                      {isOwner && <span title="Убрать" style={{ cursor: "pointer", color: C.muted }}
                         onClick={() => !busy && confirm(`Убрать «${x.code}» у модели «${a.code}»?`) && post("alias_delete", { alias_id: x.id })}>✕</span>}
                     </span>
                   ))}
-                  {canEdit && <span style={{ color: C.accent, cursor: "pointer", fontSize: 12 }} onClick={() => addAlias(a)}>＋</span>}
+                  {isOwner && <span style={{ color: C.accent, cursor: "pointer", fontSize: 12 }} onClick={() => addAlias(a)}>＋</span>}
                 </td>
                 {links(a, "wb")}
                 {links(a, "ozon")}
@@ -188,7 +191,7 @@ export default function SupplierArticlesPage({ cabinetId }) {
                     : <span style={{ color: C.muted }}>—</span>}
                 </td>
                 <td style={{ ...td, whiteSpace: "nowrap" }}>
-                  {canEdit && <button title="Убрать из справочника" style={{ ...btn, padding: "3px 8px" }} disabled={busy}
+                  {isOwner && <button title="Убрать из справочника" style={{ ...btn, padding: "3px 8px" }} disabled={busy}
                     onClick={() => confirm(`Убрать модель «${a.code}» из справочника? Заказы и их позиции не изменятся, названия у поставщиков освободятся.`) && post("delete", { id: a.id })}>✕</button>}
                 </td>
               </tr>
