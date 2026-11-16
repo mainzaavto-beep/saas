@@ -1,5 +1,6 @@
-import PlanPage from './PlanPage';
+// «План продаж → Новый план»: месяцы и кварталы — соседние подразделы слева (lib/salesPlanNav.js).
+import { PlanNewPage } from './PlanPage';
 export const dynamic = 'force-dynamic';
-export default async function Page({ params }) {
-  return <PlanPage cabinetId={Number(params.id)} />;
+export default async function Page({ params, searchParams }) {
+  return <PlanNewPage cabinetId={Number(params.id)} initialPlatform={searchParams?.platform} />;
 }

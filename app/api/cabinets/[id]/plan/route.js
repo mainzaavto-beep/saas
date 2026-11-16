@@ -3,6 +3,7 @@
 import { NextResponse } from "next/server";
 import { tenantQuery } from "@/lib/db.js";
 import { withCabinet } from "@/lib/withCabinet.js";
+import { planInDirectorySql, checkPlanSku } from "@/lib/salesPlanDirectory.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,7 +14,8 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   const platform = url.searchParams.get("platform");
   const includeArchived = url.searchParams.get("archived") === "1";
 
-  const conds = ["status != 'deleted'"];
+  // Жёсткое правило: только артикулы из «Справочника артикулов» (lib/salesPlanDirectory.js).
+  const conds = ["status != 'deleted'", planInDirectorySql()];
   const params = [];
   if (!includeArchived) conds.push("status = 'active'");
   if (period) { conds.push("period = $" + (params.length + 1)); params.push(period); }
@@ -40,8 +42,27 @@ function _toFraction(v) {
   return n;
 }
 
-export const POST = withCabinet(async (req, { cabinet }) => {
+export const POST = withCabinet(async (req, { cabinet, session }) => {
   const body = await req.json();
+  // «Создать план на месяц» (16.11.2026): заводит месяц — он появляется в левом меню до первого товара.
+  if (body.action === "create_month") {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.period || ""))) return NextResponse.json({ error: "period must be YYYY-MM" }, { status: 400 });
+    await tenantQuery(
+      `INSERT INTO tenant.sales_plan_months (cabinet_id, period, created_by)
+       VALUES (current_setting('app.cabinet_id')::bigint, $1, $2) ON CONFLICT DO NOTHING`,
+      [body.period, session?.user_id ?? null]);
+    return NextResponse.json({ ok: true, period: body.period });
+  }
+  // «Удалить план месяца»: убирает месяц из меню и архивирует его строки на всех площадках
+  // (как 🗑 у строки — status='archived'). Строки вне справочника (скрытые) не трогаем.
+  if (body.action === "delete_month") {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.period || ""))) return NextResponse.json({ error: "period must be YYYY-MM" }, { status: 400 });
+    const archived = await tenantQuery(
+      `UPDATE tenant.sales_plan SET status='archived', updated_at=now()
+        WHERE period=$1 AND status='active' AND ${planInDirectorySql()} RETURNING id`, [body.period]);
+    await tenantQuery(`DELETE FROM tenant.sales_plan_months WHERE period=$1`, [body.period]);
+    return NextResponse.json({ ok: true, period: body.period, archived: archived.length });
+  }
   for (const f of ["period", "platform", "sku_label"]) {
     if (body[f] == null || body[f] === "") return NextResponse.json({ error: `Missing field: ${f}` }, { status: 400 });
   }
@@ -75,6 +96,12 @@ export const POST = withCabinet(async (req, { cabinet }) => {
     launchDate, isNewSku, status, approved, note];
 
   if (body.id) {
+    // Правка строки: артикул (nm_id строки, product_id — из тела, его UPDATE перезаписывает)
+    // обязан быть в справочнике — иначе скрытую строку можно было бы «оживить» правкой.
+    const [cur] = await tenantQuery(`SELECT platform, nm_id, product_id FROM tenant.sales_plan WHERE id=$1`, [Number(body.id)]);
+    if (!cur) return NextResponse.json({ error: "строка плана не найдена" }, { status: 404 });
+    const errU = await checkPlanSku(cur.platform, cur.nm_id == null ? null : Number(cur.nm_id), productId);
+    if (errU) return NextResponse.json({ error: errU }, { status: 400 });
     await tenantQuery(
       `UPDATE tenant.sales_plan SET
         sku_label=$1, category=$2, qty_plan=$3, revenue_plan=$4, drr_plan=$5,
@@ -87,6 +114,10 @@ export const POST = withCabinet(async (req, { cabinet }) => {
     );
     return NextResponse.json({ ok: true, id: body.id });
   }
+
+  // Жёсткое правило (решение владельца 16.11.2026): новая строка — только артикул из справочника.
+  const err = await checkPlanSku(body.platform, nmId, productId);
+  if (err) return NextResponse.json({ error: err }, { status: 400 });
 
   // Check existing for upsert
   let existing = null;

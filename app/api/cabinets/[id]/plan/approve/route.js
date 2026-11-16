@@ -5,6 +5,7 @@
 import { NextResponse } from "next/server";
 import { tenantQuery } from "@/lib/db.js";
 import { withCabinet } from "@/lib/withCabinet.js";
+import { planInDirectorySql } from "@/lib/salesPlanDirectory.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,7 +15,7 @@ export const POST = withCabinet(async (req, { cabinet }) => {
   const id = Number(url.searchParams.get("id"));
   if (!id) return NextResponse.json({ error: "id required" }, { status: 400 });
   await tenantQuery(
-    `UPDATE tenant.sales_plan SET approved = 1, updated_at = now() WHERE id = $1`,
+    `UPDATE tenant.sales_plan SET approved = 1, updated_at = now() WHERE id = $1 AND ${planInDirectorySql()}`,
     [id]
   );
   return NextResponse.json({ ok: true });

@@ -1,7 +1,7 @@
 // app/cabinets/[id]/layout.js — проверка доступа, баннеры и каркас навигации (CabinetFrame:
 // разделы сверху, подразделы слева, вкладки над страницей; меню — lib/cabinetNav.js).
 import { getSession } from "@/lib/session.js";
-import { query } from "@/lib/db.js";
+import { query, withTenant, tenantQuery } from "@/lib/db.js";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import Link from "next/link";
@@ -11,7 +11,9 @@ import { cabinetAccess } from "@/lib/billing.js";
 import { classifyOnboarding } from "@/lib/onboardingStatus.js";
 import LoadingBanner from "./LoadingBanner.jsx";
 import CabinetFrame from "./CabinetFrame.jsx";
-import { NAV, navForRole } from "@/lib/cabinetNav.js";
+import { NAV, navForRole, withSalesPlanItems } from "@/lib/cabinetNav.js";
+import { salesPlanItems } from "@/lib/salesPlanNav.js";
+import { planInDirectorySql } from "@/lib/salesPlanDirectory.js";
 import "./cabinet.css";
 
 export const dynamic = "force-dynamic";
@@ -35,7 +37,18 @@ export default async function CabinetLayout({ children, params }) {
   const basePath = `/cabinets/${cabinetId}`;
 
   // Видимость пунктов меню по роли — только витрина: доступ режет сервер (requireRole в роутах).
-  const nav = navForRole(NAV, cab.role);
+  // Раздел «План продаж»: слева созданные месячные планы (заведены кнопкой «Создать план на месяц» —
+  // tenant.sales_plan_months, миграция 081 — либо есть строки из справочника) и 6 кварталов.
+  // Сбой запроса не роняет кабинет — остаётся «Новый план» и кварталы.
+  let planMonths = [];
+  try {
+    planMonths = (await withTenant(cabinetId, () => tenantQuery(
+      `SELECT period FROM tenant.sales_plan_months
+        UNION SELECT period FROM tenant.sales_plan WHERE status = 'active' AND ${planInDirectorySql()}`)))
+      .map((r) => r.period);
+  } catch (e) { console.error("[layout] месяцы плана продаж:", e); }
+  const todayMsk = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Moscow" });
+  const nav = navForRole(withSalesPlanItems(NAV, salesPlanItems(planMonths, todayMsk)), cab.role);
 
   // Магазины со сломанными ключами: данные по ним не собираются, и клиент
   // должен узнать об этом сам, а не по устаревшим цифрам в отчётах.

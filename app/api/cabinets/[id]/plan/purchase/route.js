@@ -18,6 +18,7 @@
 import { NextResponse } from "next/server";
 import { DatabaseSync, tenantQuery } from "@/lib/db.js";
 import { withCabinet } from "@/lib/withCabinet.js";
+import { planInDirectorySql } from "@/lib/salesPlanDirectory.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -41,6 +42,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     `SELECT id, nm_id, product_id, sku_label, category, platform, qty_plan
      FROM tenant.sales_plan
      WHERE period = $1 AND platform = $2 AND status = 'active'
+       AND ${planInDirectorySql()}
      ORDER BY COALESCE(nm_id, 0), COALESCE(product_id, 0), sku_label`,
     [period, platform]
   );

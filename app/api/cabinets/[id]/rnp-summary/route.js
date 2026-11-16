@@ -1,5 +1,6 @@
 import { DatabaseSync } from "@/lib/db.js";
 import { withCabinet } from "@/lib/withCabinet.js";
+import { planInDirectorySql } from "@/lib/salesPlanDirectory.js";
 import { NextResponse } from "next/server";
 import { wbProfitProductBatch } from "@/lib/wbMetrics.js";
 import { ozProfitProductBatch } from "@/lib/ozonMetrics.js";
@@ -226,7 +227,8 @@ async function proportionalPlan(from, to, platform) {
             qty_plan, revenue_plan, drr_plan, margin_plan_pct
      FROM tenant.sales_plan
      WHERE status = 'active' AND LOWER(platform) = $1
-       AND period = ANY($2::text[])`,
+       AND period = ANY($2::text[])
+       AND ${planInDirectorySql()}`,
     [platform, months]
   );
   for (const r of rows) {

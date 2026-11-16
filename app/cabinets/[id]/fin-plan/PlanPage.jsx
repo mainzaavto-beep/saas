@@ -1,19 +1,22 @@
 "use client";
 import { C, soft } from "@/lib/palette.js";
-import { ALERT } from "@/lib/callout.js";
+import { useRouter } from "next/navigation";
+import { monthLabel, quarterLabel, quarterMonths } from "@/lib/salesPlanNav.js";
 
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useState, useCallback } from "react";
 
 // =====================================================================
 //  /finance/plan — UI плана продаж (заявка №29).
 //
-//  3 тумблера: «Месячный план» (редактируемый) / «Квартал-Год» (KPI+агрегат)
-//  / «Потребность» (только просмотр).
+//  Режимы — подразделы слева (решение владельца 16.11.2026, lib/salesPlanNav.js):
+//  «Новый план» (/fin-plan, PlanNewPage) → месячные планы (/fin-plan/YYYY-MM, PlanMonthPage,
+//  редактируемые) → кварталы (/fin-plan/YYYY-QN, PlanQuarterPage: свод 3 месяцев + KPI-цели).
+//  «Потребность» убрана (есть «Закупки → Потребность»). В план — только артикулы из
+//  «Справочника артикулов» (lib/salesPlanDirectory.js).
 //
 //  Источники:
 //    /api/plan        — список строк sales_plan (CRUD)
 //    /api/cabinets/${cabinetId}/plan/fact   — план-факт (факт WB из wb_data.db)
-//    /api/cabinets/${cabinetId}/plan/purchase — потребность в закупке
 //    /api/cabinets/${cabinetId}/plan/targets — KPI-цели квартал/год
 //    /api/cabinets/${cabinetId}/plan/approve — утвердить строку
 //
@@ -40,34 +43,139 @@ const pct = (v, digits = 1) => {
   return (x * 100).toFixed(digits) + "%"; // доля → проценты
 };
 
-export default function PlanPage({ cabinetId }) {
-  const today = new Date().toISOString().slice(0, 7); // YYYY-MM
-  const [period, setPeriod] = useState(today);
-  const [platform, setPlatform] = useState("WB");
-  const [tab, setTab] = useState("month"); // month | qy | purchase
+const PLATFORMS = [{ v: "WB", l: "WB" }, { v: "OZON", l: "Ozon" }, { v: "YA", l: "Яндекс" }];
+const normPlatform = (p) => (PLATFORMS.some((o) => o.v === p) ? p : "WB");
+const planUrl = (cabinetId, slug, platform) =>
+  `/cabinets/${cabinetId}/fin-plan${slug ? "/" + slug : ""}${platform && platform !== "WB" ? "?platform=" + platform : ""}`;
+
+// Площадка — в адресе (?platform=), чтобы после создания плана Ozon открылся именно Ozon.
+function usePlatform(cabinetId, slug, initial) {
+  const router = useRouter();
+  const [platform, setP] = useState(normPlatform(initial));
+  const setPlatform = (p) => { setP(p); router.replace(planUrl(cabinetId, slug, p), { scroll: false }); };
+  return [platform, setPlatform];
+}
+
+function PlanHead({ title, subtitle, platform, setPlatform, children }) {
+  return (
+    <>
+      <div style={{ marginBottom: 14 }}>
+        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800 }}>{title}</h1>
+        {subtitle && <p style={{ margin: "3px 0 0", color: C.muted, fontSize: 13 }}>{subtitle}</p>}
+      </div>
+      <div style={{ display: "flex", gap: 12, alignItems: "flex-end", marginBottom: 14, flexWrap: "wrap" }}>
+        <Field label="Платформа">
+          <Seg>
+            {PLATFORMS.map((o) => (
+              <SegBtn key={o.v} active={platform === o.v} onClick={() => setPlatform(o.v)}>{o.l}</SegBtn>
+            ))}
+          </Seg>
+        </Field>
+        {children}
+      </div>
+    </>
+  );
+}
+
+const mainStyle = { width: "100%", margin: 0, padding: "20px 18px", fontFamily: FONT, color: C.ink };
+
+// Создать строку плана (общая для «Нового плана» и формы внутри месяца).
+async function createPlanRow(cabinetId, { period, platform, d, qty, price, cost }) {
+  const priceVal = Number(price);
+  const costVal = Number(cost);
+  const r = await fetch(`/api/cabinets/${cabinetId}/plan`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      period, platform,
+      sku_label: d.name,
+      qty_plan: Number(qty) || 0,
+      // Цена без СПП (правка 2026-06-26). Сервер считает revenue_plan = qty × price.
+      price_no_spp: Number.isFinite(priceVal) ? priceVal : 0,
+      // Планируемая себестоимость (правка 2026-06-26); null если не введена.
+      cost_plan: cost !== "" && Number.isFinite(costVal) ? costVal : null,
+      is_new_sku: 0,
+      nm_id: platform === "OZON" ? null : d.sku,
+      product_id: platform === "OZON" ? d.sku : null,
+    }),
+  });
+  if (r.ok) return null;
+  const e = await r.json().catch(() => ({}));
+  return e.error || String(r.status);
+}
+
+const skuOptionLabel = (d) => `${d.code}${d.variant ? ` · ${d.variant}` : ""} — ${d.name !== d.code ? `${d.name} · ` : ""}${d.sku}`;
+const dirLinkFor = (cabinetId) => <a href={`/cabinets/${cabinetId}/supplier-articles`} style={{ color: C.accent }}>«Справочнике артикулов»</a>;
+
+// Загрузка план-факта месяца (строки плана + справочник для формы).
+function usePlanFact(cabinetId, period, platform) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
-  const [savingKey, setSavingKey] = useState(null);
-
-  // Запрос план-факта (для month и qy) или purchase.
-  const api = useMemo(() => {
-    const p = new URLSearchParams({ period, platform });
-    if (tab === "purchase") return `/api/cabinets/${cabinetId}/plan/purchase?` + p.toString() + "&coverage=45";
-    return `/api/cabinets/${cabinetId}/plan/fact?` + p.toString();
-  }, [period, platform, tab]);
-
+  const [tick, setTick] = useState(0);
   useEffect(() => {
+    let cancelled = false;
     setData(null); setError(null);
-    fetch(api).then((r) => r.json())
-      .then((d) => (d.error ? setError(d.error) : setData(d)))
-      .catch((e) => setError(String(e)));
-  }, [api]);
+    fetch(`/api/cabinets/${cabinetId}/plan/fact?period=${period}&platform=${platform}`).then((r) => r.json())
+      .then((d) => { if (!cancelled) (d.error ? setError(d.error) : setData(d)); })
+      .catch((e) => { if (!cancelled) setError(String(e)); });
+    return () => { cancelled = true; };
+  }, [cabinetId, period, platform, tick]);
+  return { data, setData, error, reload: () => setTick((t) => t + 1) };
+}
 
-  if (error) return <Centered>⚠️ Ошибка: {error}</Centered>;
-  if (!data) return <Centered>Загрузка плана…</Centered>;
+// =====================================================================
+//  Месячный план в прежнем виде (решение владельца 16.11.2026): «План продаж», площадка, период и
+//  прежняя таблица месяца + кнопка «Создать план на <месяц>» — заводит выбранный месяц
+//  (tenant.sales_plan_months, миграция 081), и он появляется слева. /fin-plan — период выбирается
+//  на месте (дефолт — текущий месяц), /fin-plan/YYYY-MM — месяц из адреса, смена периода = переход.
+// =====================================================================
+function PlanMonthView({ cabinetId, routePeriod, initialPlatform }) {
+  const router = useRouter();
+  const nowYm = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Moscow" }).slice(0, 7);
+  const [localPeriod, setLocalPeriod] = useState(nowYm);
+  const period = routePeriod || localPeriod;
+  const [platform, setPlatform] = usePlatform(cabinetId, routePeriod || "", initialPlatform);
+  const { data, setData, error, reload } = usePlanFact(cabinetId, period, platform);
+  const [savingKey, setSavingKey] = useState(null);
+  const [busy, setBusy] = useState(false);
+  // Строки добавились/удалились — обновить план и левое меню.
+  const onChanged = () => { reload(); router.refresh(); };
 
+  const changePeriod = (ym) => {
+    if (!/^\d{4}-\d{2}$/.test(ym)) return;
+    if (routePeriod) router.push(planUrl(cabinetId, ym, platform));
+    else setLocalPeriod(ym);
+  };
+
+  const createMonth = async () => {
+    setBusy(true);
+    const r = await fetch(`/api/cabinets/${cabinetId}/plan`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "create_month", period }),
+    });
+    setBusy(false);
+    if (!r.ok) { const e = await r.json().catch(() => ({})); alert("Не создалось: " + (e.error || r.status)); return; }
+    if (routePeriod) reload(); else router.push(planUrl(cabinetId, period, platform));
+    router.refresh(); // месяц появится в левом меню
+  };
+
+  const deleteMonth = async () => {
+    const n = data?.monthRows || 0;
+    const what = n ? `\n\nВместе с ним удалятся все товары плана месяца: ${n} шт. на всех площадках.` : "";
+    if (!confirm(`Удалить план на ${monthLabel(period).toLowerCase()}?${what}`)) return;
+    setBusy(true);
+    const r = await fetch(`/api/cabinets/${cabinetId}/plan`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "delete_month", period }),
+    });
+    setBusy(false);
+    if (!r.ok) { const e = await r.json().catch(() => ({})); alert("Не удалилось: " + (e.error || r.status)); return; }
+    if (routePeriod) router.push(planUrl(cabinetId, "", platform)); else reload();
+    router.refresh(); // месяц уйдёт из левого меню
+  };
+
+  const created = !!data?.monthCreated;
   return (
-    <main style={{ width: "100%", margin: 0, padding: "20px 18px", fontFamily: FONT, color: C.ink }}>
+    <main style={mainStyle}>
       <div style={{ marginBottom: 14 }}>
         <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800 }}>План продаж</h1>
         <p style={{ margin: "3px 0 0", color: C.muted, fontSize: 13 }}>
@@ -75,38 +183,65 @@ export default function PlanPage({ cabinetId }) {
         </p>
       </div>
 
-      {/* Верхняя панель: тумблер платформы + период + тумблер режима */}
       <div style={{ display: "flex", gap: 12, alignItems: "flex-end", marginBottom: 14, flexWrap: "wrap" }}>
         <Field label="Платформа">
           <Seg>
-            {[{ v: "WB", l: "WB" }, { v: "OZON", l: "Ozon" }, { v: "YA", l: "Яндекс" }].map((o) => (
+            {PLATFORMS.map((o) => (
               <SegBtn key={o.v} active={platform === o.v} onClick={() => setPlatform(o.v)}>{o.l}</SegBtn>
             ))}
           </Seg>
         </Field>
         <Field label="Период (ГГГГ-ММ)">
-          <input type="month" value={period} onChange={(e) => setPeriod(e.target.value)} style={inputStyle} />
+          <input type="month" value={period} onChange={(e) => changePeriod(e.target.value)} style={inputStyle} />
         </Field>
-        <Field label="Режим">
-          <Seg>
-            {[{ v: "month", l: "Месячный план" }, { v: "qy", l: "Квартал-Год" }, { v: "purchase", l: "Потребность" }].map((o) => (
-              <SegBtn key={o.v} active={tab === o.v} onClick={() => setTab(o.v)}>{o.l}</SegBtn>
-            ))}
-          </Seg>
-        </Field>
+        {data && (created
+          ? <>
+              <span style={{ fontSize: 13, color: C.pos, paddingBottom: 9 }}>✓ План на {monthLabel(period).toLowerCase()} создан</span>
+              <button onClick={deleteMonth} disabled={busy}
+                style={{ ...miniBtnStyle, padding: "8px 14px", color: C.neg, borderColor: soft("neg", 40), opacity: busy ? 0.5 : 1 }}>
+                Удалить план месяца
+              </button>
+            </>
+          : <button onClick={createMonth} disabled={busy} style={{ ...resetBtnStyle, opacity: busy ? 0.5 : 1 }}>
+              Создать план на {monthLabel(period).toLowerCase()}
+            </button>)}
       </div>
 
-      {tab === "month" && <MonthPlan data={data} setData={setData} platform={platform} period={period} savingKey={savingKey} setSavingKey={setSavingKey} />}
-      {tab === "qy" && <QuarterYear data={data} platform={platform} period={period} />}
-      {tab === "purchase" && <Purchase data={data} />}
+      {error ? <Centered>⚠️ Ошибка: {error}</Centered>
+        : !data ? <Centered>Загрузка плана…</Centered>
+        : <MonthPlan cabinetId={cabinetId} data={data} setData={setData} platform={platform} period={period}
+            savingKey={savingKey} setSavingKey={setSavingKey} onChanged={onChanged} />}
+    </main>
+  );
+}
+
+export function PlanNewPage({ cabinetId, initialPlatform }) {
+  return <PlanMonthView cabinetId={cabinetId} initialPlatform={initialPlatform} />;
+}
+
+export function PlanMonthPage({ cabinetId, period, initialPlatform }) {
+  return <PlanMonthView key={period} cabinetId={cabinetId} routePeriod={period} initialPlatform={initialPlatform} />;
+}
+
+// =====================================================================
+//  Квартал (/fin-plan/YYYY-QN): свод 3 месяцев (по месяцам и по товарам) + KPI-цели квартала.
+// =====================================================================
+export function PlanQuarterPage({ cabinetId, period, initialPlatform }) {
+  const [platform, setPlatform] = usePlatform(cabinetId, period, initialPlatform);
+  return (
+    <main style={mainStyle}>
+      <PlanHead title={`План продаж · ${quarterLabel(period)}`}
+        subtitle={`Свод месячных планов ${quarterMonths(period).map(monthLabel).join(" · ")} · ${platform}`}
+        platform={platform} setPlatform={setPlatform} />
+      <QuarterView cabinetId={cabinetId} quarter={period} platform={platform} />
     </main>
   );
 }
 
 // =====================================================================
-//  Тумблер 1: Месячный план (редактируемый)
+//  Месячный план (редактируемый)
 // =====================================================================
-function MonthPlan({ data, setData, platform, period, savingKey, setSavingKey }) {
+function MonthPlan({ cabinetId, data, setData, platform, period, savingKey, setSavingKey, onChanged }) {
   const items = data.items || [];
 
   // Сохранение одного поля (6 редактируемых: qty_plan, price_no_spp, drr_plan,
@@ -203,6 +338,7 @@ function MonthPlan({ data, setData, platform, period, savingKey, setSavingKey })
     if (!confirm(`Удалить строку "${row.sku_label}"?`)) return;
     await fetch(`/api/cabinets/${cabinetId}/plan?id=${row.id}`, { method: "DELETE" });
     setData((prev) => prev ? { ...prev, items: prev.items.filter((it) => it.id !== row.id) } : prev);
+    onChanged();
   };
 
   return (
@@ -313,78 +449,66 @@ function MonthPlan({ data, setData, platform, period, savingKey, setSavingKey })
         </table>
       </div>
 
-      <NewPlanForm period={period} platform={platform} onCreated={() => {
-        // Простой рефреш: дёрнем родительский reload через location.reload().
-        // Позже можно сделать через lifting state up.
-        if (typeof window !== "undefined") window.location.reload();
-      }} />
+      <NewPlanForm cabinetId={cabinetId} directory={data.directory || []} planned={items} period={period} platform={platform} onCreated={onChanged} />
     </>
   );
 }
 
-// Форма добавления нового SKU.
-function NewPlanForm({ period, platform, onCreated }) {
+// Форма добавления SKU. Жёсткое правило (решение владельца 16.11.2026): в план — только артикулы,
+// привязанные в «Справочнике артикулов» (/supplier-articles); ручного ввода id нет, сервер
+// проверяет то же самое (lib/salesPlanDirectory.js).
+function NewPlanForm({ cabinetId, directory, planned, period, platform, onCreated }) {
   const [open, setOpen] = useState(false);
-  const [label, setLabel] = useState("");
-  const [nmId, setNmId] = useState("");
+  const [sku, setSku] = useState("");
   const [qty, setQty] = useState("");
   const [price, setPrice] = useState(""); // цена без СПП (₽/шт); Сумма ₽ = qty × price
   const [cost, setCost] = useState("");   // планируемая себестоимость (₽/шт); для ROI
 
-  // Динамический label поля ID по платформе (заявка №31):
-  // WB → «Артикул WB (nm_id)», OZON → «product_id Ozon», YA → «ID товара».
-  // Под капотом значение пишется в nm_id (WB/YA) или product_id (OZON).
-  const idLabel = platform === "WB" ? "Артикул WB (nm_id)"
-                : platform === "OZON" ? "product_id Ozon"
-                : "ID товара";
+  // Уже стоящие в плане месяца артикулы — не предлагаем второй раз.
+  const taken = new Set((planned || []).map((it) => Number(platform === "OZON" ? it.product_id : it.nm_id)));
+  const options = directory.filter((d) => !taken.has(d.sku));
+  const dirLink = dirLinkFor(cabinetId);
 
   const submit = async () => {
-    if (!label.trim()) { alert("Введите имя SKU"); return; }
-    const idVal = nmId.trim() || null;
-    const priceVal = Number(price);
-    const costVal = Number(cost);
-    const body = {
-      period, platform,
-      sku_label: label.trim(),
-      qty_plan: Number(qty) || 0,
-      // Цена без СПП (правка 2026-06-26). Сервер считает revenue_plan = qty × price.
-      price_no_spp: Number.isFinite(priceVal) ? priceVal : 0,
-      // Планируемая себестоимость (правка 2026-06-26); null если не введена.
-      cost_plan: Number.isFinite(costVal) ? costVal : null,
-      is_new_sku: idVal ? 0 : 1,
-    };
-    // ID пишем в правильное поле по платформе.
-    if (platform === "OZON") {
-      body.product_id = idVal;
-      body.nm_id = null;
-    } else {
-      body.nm_id = idVal;
-      body.product_id = null;
-    }
-    const r = await fetch(`/api/cabinets/${cabinetId}/plan`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (r.ok) {
-      setOpen(false); setLabel(""); setNmId(""); setQty(""); setPrice(""); setCost("");
-      onCreated();
-    } else {
-      const e = await r.json().catch(() => ({}));
-      alert("Ошибка: " + (e.error || r.status));
-    }
+    const d = directory.find((x) => String(x.sku) === sku);
+    if (!d) { alert("Выберите товар из справочника"); return; }
+    const err = await createPlanRow(cabinetId, { period, platform, d, qty, price, cost });
+    if (err) { alert("Ошибка: " + err); return; }
+    setOpen(false); setSku(""); setQty(""); setPrice(""); setCost("");
+    onCreated();
   };
 
+  const note = { marginTop: 14, fontSize: 13, color: C.muted };
+  if (platform === "YA") {
+    return <div style={note}>В план ставятся только товары из {dirLink}; для Яндекса привязок там нет.</div>;
+  }
   if (!open) {
     return (
-      <button onClick={() => setOpen(true)} style={{ ...resetBtnStyle, marginTop: 14 }}>+ Добавить SKU</button>
+      <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", marginTop: 14 }}>
+        <button onClick={() => setOpen(true)} disabled={!options.length}
+          style={{ ...resetBtnStyle, opacity: options.length ? 1 : 0.5, cursor: options.length ? "pointer" : "default" }}>+ Добавить SKU</button>
+        <span style={{ fontSize: 13, color: C.muted }}>
+          {directory.length === 0
+            ? <>В план ставятся только товары из {dirLink} — там пока нет привязанных артикулов {platform === "OZON" ? "Ozon" : "WB"}.</>
+            : options.length === 0
+              ? <>Все товары из {dirLink} уже в плане месяца.</>
+              : <>Только товары из {dirLink}.</>}
+        </span>
+      </div>
     );
   }
   return (
     <div style={{ marginTop: 14, padding: 14, border: `1px solid ${C.line}`, borderRadius: 10, background: C.surface }}>
       <div style={{ fontWeight: 700, marginBottom: 10 }}>Новый SKU в план {period} / {platform}</div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-        <Field label="Имя SKU"><input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="напр. Видеорегистратор X" style={inputStyle} /></Field>
-        <Field label={idLabel}><input value={nmId} onChange={(e) => setNmId(e.target.value)} placeholder="оставьте пустым для нового" style={inputStyle} /></Field>
+        <Field label="Товар из справочника">
+          <select value={sku} onChange={(e) => setSku(e.target.value)} style={{ ...inputStyle, minWidth: 280 }}>
+            <option value="">— выберите —</option>
+            {options.map((d) => (
+              <option key={d.sku} value={String(d.sku)}>{skuOptionLabel(d)}</option>
+            ))}
+          </select>
+        </Field>
         <Field label="Продажи шт"><input type="number" value={qty} onChange={(e) => setQty(e.target.value)} style={inputStyle} /></Field>
         <Field label="Цена без СПП ₽"><input type="number" value={price} onChange={(e) => setPrice(e.target.value)} style={inputStyle} /></Field>
         <Field label="Себест ₽/шт"><input type="number" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="плановая" style={inputStyle} /></Field>
@@ -395,177 +519,179 @@ function NewPlanForm({ period, platform, onCreated }) {
   );
 }
 
-// =====================================================================
-//  Тумблер 2: Квартал-Год (обзор года: 12 мес по 4 кварталам + ИТОГО за год)
-// =====================================================================
-//  Запрашивает /api/cabinets/${cabinetId}/plan/fact для всех 12 месяцев выбранного года (параллельно),
-//  агрегирует и показывает таблицу: строки сгруппированы по кварталам Q1–Q4,
-//  внутри квартала — 3 месяца + подытог квартала, в самом низу — ИТОГО за год.
-//  Колонки сгруппированы ПЛАН/ФАКТ, 5 полей: сумма ₽, ДРР %, ДРР ₽, Прибыль %, Прибыль ₽.
-//  Один экран = весь год сразу (Q1+Q2+Q3+Q4 + год), без переключателя диапазона.
-function QuarterYear({ data, platform, period }) {
-  const [y] = period.split("-").map(Number);
-  const yearLabel = `${y}`;
-  // 12 месяцев года, разбитые по кварталам.
-  const QUARTERS = useMemo(() => [
-    { q: 1, months: [1, 2, 3] },
-    { q: 2, months: [4, 5, 6] },
-    { q: 3, months: [7, 8, 9] },
-    { q: 4, months: [10, 11, 12] },
-  ].map((qq) => ({ ...qq, ym: qq.months.map((mm) => `${y}-${String(mm).padStart(2, "0")}`) })), [y]);
-  const allMonths = QUARTERS.flatMap((qq) => qq.ym);
+// Агрегат строк план-факта → { plan, fact } (сумма, ДРР %/₽, прибыль %/₽); % — из сумм.
+function aggPlanFact(items) {
+  const planRev = sum(items, "revenue_plan");
+  const planAdRub = sum(items, "drr_plan_rub");
+  const planProfitRub = sum(items, "margin_plan_rub");
+  const factRev = sum(items, "revenue_fact");
+  const factAdRub = sum(items, "ad_spend");
+  const factProfitRub = sum(items, "margin_fact_rub");
+  return {
+    plan: { rev: planRev, drrPct: planRev > 0 ? planAdRub / planRev : null, drrRub: planAdRub,
+            profitPct: planRev > 0 ? planProfitRub / planRev : null, profitRub: planProfitRub },
+    fact: { rev: factRev, drrPct: factRev > 0 ? factAdRub / factRev : null, drrRub: factAdRub,
+            profitPct: factRev > 0 ? factProfitRub / factRev : null, profitRub: factProfitRub },
+  };
+}
 
-  // Загружаем факт по всем 12 месяцам (параллельно).
+const RU0 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
+const fmtMoney = (v) => (v == null || !Number.isFinite(v) ? "—" : RU0.format(v));
+const fmtPct = (v) => (v == null || !Number.isFinite(v) ? "—" : (v * 100).toFixed(1) + "%");
+const profitColor = (v) => ((v || 0) >= 0 ? C.pos : C.neg);
+const fulfillColor = (v) => (v == null ? C.ink : v >= 100 ? C.pos : v >= 80 ? C.accent : C.neg);
+
+// Свод квартала: план-факт трёх месяцев (по месяцам и по товарам) + KPI-цели квартала.
+// Источник — тот же /plan/fact по каждому месяцу (строки только из справочника).
+function QuarterView({ cabinetId, quarter, platform }) {
+  const months = quarterMonths(quarter);
   const [byMonth, setByMonth] = useState(null); // { 'YYYY-MM': items[] }
-  const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
+
   useEffect(() => {
     let cancelled = false;
-    setLoading(true); setErr(null);
-    Promise.all(
-      allMonths.map((mm) =>
-        fetch(`/api/cabinets/${cabinetId}/plan/fact?period=${mm}&platform=${platform}`)
-          .then((r) => r.json())
-          .then((d) => [mm, d.error ? [] : (d.items || [])])
-      )
-    )
-      .then((pairs) => { if (!cancelled) setByMonth(Object.fromEntries(pairs)); })
-      .catch((e) => !cancelled && setErr(String(e)))
-      .finally(() => !cancelled && setLoading(false));
+    setByMonth(null); setErr(null);
+    Promise.all(months.map((mm) =>
+      fetch(`/api/cabinets/${cabinetId}/plan/fact?period=${mm}&platform=${platform}`)
+        .then((r) => r.json()).then((d) => { if (d.error) throw new Error(d.error); return [mm, d.items || []]; })
+    )).then((pairs) => { if (!cancelled) setByMonth(Object.fromEntries(pairs)); })
+      .catch((e) => { if (!cancelled) setErr(String(e.message || e)); });
     return () => { cancelled = true; };
-  }, [allMonths.join(","), platform]);
+  }, [cabinetId, quarter, platform]);
 
-  if (loading) return <Centered>Загрузка {yearLabel}…</Centered>;
   if (err) return <Centered>⚠️ {err}</Centered>;
-  if (!byMonth) return null;
+  if (!byMonth) return <Centered>Загрузка {quarterLabel(quarter)}…</Centered>;
 
-  // Агрегация: из массива items → {plan, fact} с 5 полями. % — пересчёт из сумм.
-  const agg = (items) => {
-    const planRev = sum(items, "revenue_plan");
-    const planAdRub = sum(items, "drr_plan_rub");
-    const planProfitRub = sum(items, "margin_plan_rub");
-    const factRev = sum(items, "revenue_fact");
-    const factAdRub = sum(items, "ad_spend");
-    const factProfitRub = sum(items, "margin_fact_rub");
-    return {
-      plan: { rev: planRev, drrPct: planRev > 0 ? planAdRub / planRev : null, drrRub: planAdRub,
-              profitPct: planRev > 0 ? planProfitRub / planRev : null, profitRub: planProfitRub },
-      fact: { rev: factRev, drrPct: factRev > 0 ? factAdRub / factRev : null, drrRub: factAdRub,
-              profitPct: factRev > 0 ? factProfitRub / factRev : null, profitRub: factProfitRub },
-    };
+  const all = months.flatMap((mm) => byMonth[mm]);
+  const total = aggPlanFact(all);
+  const profitFulfill = total.plan.profitRub > 0 ? (total.fact.profitRub / total.plan.profitRub) * 100 : null;
+  const revFulfill = total.plan.rev > 0 ? (total.fact.rev / total.plan.rev) * 100 : null;
+
+  // Товары квартала: ключ — артикул площадки (иначе имя).
+  const skuKey = (it) => String((platform === "OZON" ? it.product_id : it.nm_id) ?? it.sku_label);
+  const skus = new Map();
+  for (const mm of months) for (const it of byMonth[mm]) {
+    const k = skuKey(it);
+    if (!skus.has(k)) skus.set(k, { key: k, label: it.sku_label, im: it.im_url, sku: platform === "OZON" ? it.product_id : it.nm_id, byMonth: {} });
+    skus.get(k).byMonth[mm] = [...(skus.get(k).byMonth[mm] || []), it];
+  }
+  const skuRows = [...skus.values()].map((r) => ({ ...r, total: aggPlanFact(months.flatMap((mm) => r.byMonth[mm] || [])) }))
+    .sort((a, b) => b.total.plan.rev - a.total.plan.rev);
+
+  const subtotal = { background: C.surfaceAlt, fontWeight: 700, borderTop: `1px solid ${C.line}` };
+  const box = { overflowX: "auto", border: `1px solid ${C.line}`, borderRadius: 10, background: C.surface, marginBottom: 16 };
+  const PFCells = ({ a, foot }) => {
+    const td = foot ? tdFootR : null;
+    const cell = (v, extra) => foot ? <td style={{ ...td, ...extra }}>{v}</td> : <Td right style={extra}>{v}</Td>;
+    return (<>
+      {cell(fmtMoney(a.plan.rev))}{cell(fmtPct(a.plan.drrPct), { color: C.muted })}{cell(fmtMoney(a.plan.drrRub), { color: C.muted })}
+      {cell(fmtPct(a.plan.profitPct), { color: C.muted })}{cell(fmtMoney(a.plan.profitRub))}
+      {cell(fmtMoney(a.fact.rev))}{cell(fmtPct(a.fact.drrPct), { color: C.muted })}{cell(fmtMoney(a.fact.drrRub), { color: C.muted })}
+      {cell(fmtPct(a.fact.profitPct), { color: profitColor(a.fact.profitRub) })}
+      {cell(fmtMoney(a.fact.profitRub), { color: profitColor(a.fact.profitRub), fontWeight: 700 })}
+    </>);
   };
-  const rowFor = (mm) => ({ mm, ...agg(byMonth[mm] || []) });
-
-  const RU = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
-  const fmtMoney = (v) => (v == null || !Number.isFinite(v) ? "—" : RU.format(v));
-  const fmtPct = (v) => (v == null || !Number.isFinite(v) ? "—" : (v * 100).toFixed(1) + "%");
-
-  // ИТОГО за год = агрегат по всем 12 месяцам.
-  const yearItems = allMonths.flatMap((mm) => byMonth[mm] || []);
-  const yearTotal = agg(yearItems);
-  const profitFulfill = yearTotal.plan.profitRub > 0 && yearTotal.fact.profitRub != null
-    ? (yearTotal.fact.profitRub / yearTotal.plan.profitRub) * 100 : null;
-
-  // Стиль строк-подытогов квартала и года.
-  const qSubtotalStyle = { background: C.surfaceAlt, fontWeight: 700, borderTop: `1px solid ${C.line}` };
-  const yearTotalStyle = { background: `${soft("accent", 7)}`, fontWeight: 800, borderTop: `2px solid ${C.accent}` };
-
-  // Ячейка факта-прибыли — с цветом.
-  const profitColor = (v) => ((v || 0) >= 0 ? C.pos : C.neg);
+  const PFHead = ({ first }) => (
+    <thead>
+      <tr style={{ background: C.surfaceAlt, borderBottom: `1px solid ${C.line}` }}>
+        <th rowSpan={2} style={{ ...thStyle, textAlign: "left", minWidth: 140 }}>{first}</th>
+        <th colSpan={5} style={{ ...thStyle, borderBottom: `1px solid ${C.line}`, color: C.accent }}>ПЛАН</th>
+        <th colSpan={5} style={{ ...thStyle, borderBottom: `1px solid ${C.line}`, color: C.blue }}>ФАКТ</th>
+      </tr>
+      <tr style={{ background: C.surfaceAlt, borderBottom: `1px solid ${C.line}` }}>
+        <Th right>Сумма ₽</Th><Th right>ДРР %</Th><Th right>ДРР ₽</Th><Th right>Прибыль %</Th><Th right>Прибыль ₽</Th>
+        <Th right>Сумма ₽</Th><Th right>ДРР %</Th><Th right>ДРР ₽</Th><Th right>Прибыль %</Th><Th right>Прибыль ₽</Th>
+      </tr>
+    </thead>
+  );
 
   return (
     <>
-      {/* KPI-сводка по году */}
       <div style={{ display: "flex", gap: 10, marginBottom: 16, flexWrap: "wrap" }}>
-        <Kpi label={`План выручки ${yearLabel}`} value={money(yearTotal.plan.rev)} />
-        <Kpi label={`Факт выручки ${yearLabel}`} value={money(yearTotal.fact.rev)} />
-        <Kpi label="План прибыли ₽" value={money(yearTotal.plan.profitRub)} />
-        <Kpi label="Факт прибыли ₽" value={money(yearTotal.fact.profitRub)} color={(yearTotal.fact.profitRub || 0) >= 0 ? C.pos : C.neg} />
-        <Kpi label="%вып прибыли" value={profitFulfill == null ? "—" : profitFulfill.toFixed(0) + "%"} color={profitFulfill == null ? C.ink : profitFulfill >= 100 ? C.pos : profitFulfill >= 80 ? C.accent : C.neg} />
+        <Kpi label="План выручки" value={money(total.plan.rev)} />
+        <Kpi label="Факт выручки" value={money(total.fact.rev)} />
+        <Kpi label="%вып выручки" value={revFulfill == null ? "—" : revFulfill.toFixed(0) + "%"} color={fulfillColor(revFulfill)} />
+        <Kpi label="План прибыли" value={money(total.plan.profitRub)} />
+        <Kpi label="Факт прибыли" value={money(total.fact.profitRub)} color={profitColor(total.fact.profitRub)} />
+        <Kpi label="%вып прибыли" value={profitFulfill == null ? "—" : profitFulfill.toFixed(0) + "%"} color={fulfillColor(profitFulfill)} />
       </div>
 
-      {/* Таблица: 12 мес × ПЛАН/ФАКТ, сгруппированы по 4 кварталам + ИТОГО за год */}
-      <div style={{ overflowX: "auto", border: `1px solid ${C.line}`, borderRadius: 10, background: C.surface }}>
+      <div style={{ fontWeight: 700, margin: "4px 0 8px" }}>По месяцам</div>
+      <div style={box}>
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-          <thead>
-            <tr style={{ background: C.surfaceAlt, borderBottom: `1px solid ${C.line}` }}>
-              <th rowSpan={2} style={{ ...thStyle, textAlign: "left", minWidth: 110 }}>Месяц</th>
-              <th colSpan={5} style={{ ...thStyle, borderBottom: `1px solid ${C.line}`, color: C.accent }}>ПЛАН</th>
-              <th colSpan={5} style={{ ...thStyle, borderBottom: `1px solid ${C.line}`, color: C.blue }}>ФАКТ</th>
-            </tr>
-            <tr style={{ background: C.surfaceAlt, borderBottom: `1px solid ${C.line}` }}>
-              <Th right>Сумма ₽</Th><Th right>ДРР %</Th><Th right>ДРР ₽</Th><Th right>Прибыль %</Th><Th right>Прибыль ₽</Th>
-              <Th right>Сумма ₽</Th><Th right>ДРР %</Th><Th right>ДРР ₽</Th><Th right>Прибыль %</Th><Th right>Прибыль ₽</Th>
-            </tr>
-          </thead>
+          <PFHead first="Месяц" />
           <tbody>
-            {QUARTERS.map((qq) => {
-              // Подытог квартала = агрегат по его 3 месяцам.
-              const qItems = qq.ym.flatMap((mm) => byMonth[mm] || []);
-              const qTotal = agg(qItems);
-              return (
-                <FragmentByKey key={`q${qq.q}`}>
-                  {/* Заголовок квартала (строка-разделитель) */}
-                  <tr style={{ background: `${soft("accent", 5)}` }}>
-                    <td colSpan={11} style={{ padding: "6px 10px", fontSize: 11, fontWeight: 800, color: C.accent, textTransform: "uppercase", letterSpacing: 0.5 }}>
-                      Q{qq.q} ({qq.ym.map(fmtMonth).join(" · ")})
-                    </td>
-                  </tr>
-                  {/* 3 месяца квартала */}
-                  {qq.ym.map((mm) => {
-                    const r = rowFor(mm);
-                    return (
-                      <tr key={mm} style={{ borderBottom: `1px solid ${soft("line", 13)}` }}>
-                        <Td left style={{ paddingLeft: 22 }}>{fmtMonth(mm)}</Td>
-                        <Td right>{fmtMoney(r.plan.rev)}</Td>
-                        <Td right muted>{fmtPct(r.plan.drrPct)}</Td>
-                        <Td right muted>{fmtMoney(r.plan.drrRub)}</Td>
-                        <Td right muted>{fmtPct(r.plan.profitPct)}</Td>
-                        <Td right>{fmtMoney(r.plan.profitRub)}</Td>
-                        <Td right>{fmtMoney(r.fact.rev)}</Td>
-                        <Td right muted>{fmtPct(r.fact.drrPct)}</Td>
-                        <Td right muted>{fmtMoney(r.fact.drrRub)}</Td>
-                        <Td right style={{ color: profitColor(r.fact.profitRub) }}>{fmtPct(r.fact.profitPct)}</Td>
-                        <Td right style={{ color: profitColor(r.fact.profitRub), fontWeight: 700 }}>{fmtMoney(r.fact.profitRub)}</Td>
-                      </tr>
-                    );
-                  })}
-                  {/* Подытог квартала */}
-                  <tr style={qSubtotalStyle}>
-                    <td style={tdFootL}>ИТОГО Q{qq.q}</td>
-                    <td style={tdFootR}>{fmtMoney(qTotal.plan.rev)}</td>
-                    <td style={tdFootR}>{fmtPct(qTotal.plan.drrPct)}</td>
-                    <td style={tdFootR}>{fmtMoney(qTotal.plan.drrRub)}</td>
-                    <td style={tdFootR}>{fmtPct(qTotal.plan.profitPct)}</td>
-                    <td style={tdFootR}>{fmtMoney(qTotal.plan.profitRub)}</td>
-                    <td style={tdFootR}>{fmtMoney(qTotal.fact.rev)}</td>
-                    <td style={tdFootR}>{fmtPct(qTotal.fact.drrPct)}</td>
-                    <td style={tdFootR}>{fmtMoney(qTotal.fact.drrRub)}</td>
-                    <td style={{ ...tdFootR, color: profitColor(qTotal.fact.profitRub) }}>{fmtPct(qTotal.fact.profitPct)}</td>
-                    <td style={{ ...tdFootR, color: profitColor(qTotal.fact.profitRub) }}>{fmtMoney(qTotal.fact.profitRub)}</td>
-                  </tr>
-                </FragmentByKey>
-              );
-            })}
-            {/* ИТОГО за год */}
-            <tr style={yearTotalStyle}>
-              <td style={tdFootL}>ИТОГО {yearLabel}</td>
-              <td style={tdFootR}>{fmtMoney(yearTotal.plan.rev)}</td>
-              <td style={tdFootR}>{fmtPct(yearTotal.plan.drrPct)}</td>
-              <td style={tdFootR}>{fmtMoney(yearTotal.plan.drrRub)}</td>
-              <td style={tdFootR}>{fmtPct(yearTotal.plan.profitPct)}</td>
-              <td style={tdFootR}>{fmtMoney(yearTotal.plan.profitRub)}</td>
-              <td style={tdFootR}>{fmtMoney(yearTotal.fact.rev)}</td>
-              <td style={tdFootR}>{fmtPct(yearTotal.fact.drrPct)}</td>
-              <td style={tdFootR}>{fmtMoney(yearTotal.fact.drrRub)}</td>
-              <td style={{ ...tdFootR, color: profitColor(yearTotal.fact.profitRub) }}>{fmtPct(yearTotal.fact.profitPct)}</td>
-              <td style={{ ...tdFootR, color: profitColor(yearTotal.fact.profitRub) }}>{fmtMoney(yearTotal.fact.profitRub)}</td>
+            {months.map((mm) => (
+              <tr key={mm} style={{ borderBottom: `1px solid ${soft("line", 13)}` }}>
+                <Td left>
+                  {byMonth[mm].length
+                    ? <a href={planUrl(cabinetId, mm, platform)} style={{ color: C.accent }}>{monthLabel(mm)}</a>
+                    : <span style={{ color: C.muted }}>{monthLabel(mm)} · плана нет</span>}
+                </Td>
+                <PFCells a={aggPlanFact(byMonth[mm])} />
+              </tr>
+            ))}
+            <tr style={subtotal}>
+              <td style={tdFootL}>ИТОГО {quarterLabel(quarter)}</td>
+              <PFCells a={total} foot />
             </tr>
           </tbody>
         </table>
       </div>
 
-      <KpiTargetsEditor period={period} platform={platform} />
+      <div style={{ fontWeight: 700, margin: "4px 0 8px" }}>По товарам</div>
+      <div style={box}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+          <thead>
+            <tr style={{ background: C.surfaceAlt, borderBottom: `1px solid ${C.line}` }}>
+              <th rowSpan={2} style={{ ...thStyle, textAlign: "left", minWidth: 220 }}>Товар</th>
+              {months.map((mm) => <th key={mm} colSpan={2} style={{ ...thStyle, borderBottom: `1px solid ${C.line}` }}>{monthLabel(mm)}</th>)}
+              <th colSpan={5} style={{ ...thStyle, borderBottom: `1px solid ${C.line}`, color: C.accent }}>КВАРТАЛ</th>
+            </tr>
+            <tr style={{ background: C.surfaceAlt, borderBottom: `1px solid ${C.line}` }}>
+              {months.map((mm) => <FragmentByKey key={mm}><Th right>План ₽</Th><Th right>Факт ₽</Th></FragmentByKey>)}
+              <Th right>План ₽</Th><Th right>Факт ₽</Th><Th right>%вып</Th><Th right>Прибыль план</Th><Th right>Прибыль факт</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {skuRows.map((r) => {
+              const f = r.total.plan.rev > 0 ? (r.total.fact.rev / r.total.plan.rev) * 100 : null;
+              return (
+                <tr key={r.key} style={{ borderBottom: `1px solid ${soft("line", 13)}` }}>
+                  <Td left>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <Thumb url={r.im} />
+                      <div><div style={{ fontWeight: 600 }}>{r.label}</div><div style={{ fontSize: 11, color: C.muted }}>{r.sku ?? ""}</div></div>
+                    </div>
+                  </Td>
+                  {months.map((mm) => {
+                    const a = aggPlanFact(r.byMonth[mm] || []);
+                    const has = (r.byMonth[mm] || []).length > 0;
+                    return (
+                      <FragmentByKey key={mm}>
+                        <Td right muted={!has}>{has ? fmtMoney(a.plan.rev) : "—"}</Td>
+                        <Td right muted={!has}>{has ? fmtMoney(a.fact.rev) : "—"}</Td>
+                      </FragmentByKey>
+                    );
+                  })}
+                  <Td right style={{ fontWeight: 700 }}>{fmtMoney(r.total.plan.rev)}</Td>
+                  <Td right style={{ fontWeight: 700 }}>{fmtMoney(r.total.fact.rev)}</Td>
+                  <Td right style={{ color: fulfillColor(f), fontWeight: 700 }}>{f == null ? "—" : f.toFixed(0) + "%"}</Td>
+                  <Td right>{fmtMoney(r.total.plan.profitRub)}</Td>
+                  <Td right style={{ color: profitColor(r.total.fact.profitRub), fontWeight: 700 }}>{fmtMoney(r.total.fact.profitRub)}</Td>
+                </tr>
+              );
+            })}
+            {skuRows.length === 0 && (
+              <tr><td colSpan={1 + months.length * 2 + 5} style={{ padding: 30, textAlign: "center", color: C.muted }}>
+                На {quarterLabel(quarter)} / {platform} месячных планов нет. Создайте их в «Новый план» слева.
+              </td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <KpiTargetsEditor cabinetId={cabinetId} targetPeriod={quarter} platform={platform} />
     </>
   );
 }
@@ -584,19 +710,9 @@ function sum(items, field) {
   }
   return s;
 }
-// 'YYYY-MM' → 'Месяц ГГГГ' по-русски.
-const MONTHS_RU = ["", "Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"];
-function fmtMonth(ym) {
-  const [yy, mm] = ym.split("-").map(Number);
-  return `${MONTHS_RU[mm]} ${yy}`;
-}
 
 // Редактор KPI-целей (plan_targets).
-function KpiTargetsEditor({ period, platform }) {
-  // Определим квартал из месяца: 2026-05 → 2026-Q2.
-  const [y, m] = period.split("-").map(Number);
-  const q = Math.ceil(m / 3);
-  const targetPeriod = `${y}-Q${q}`;
+function KpiTargetsEditor({ cabinetId, targetPeriod, platform }) {
   const [targets, setTargets] = useState(null);
   const [editing, setEditing] = useState(null);
 
@@ -664,80 +780,6 @@ function TargetField({ label, value, onSave, editing, setEditing, field, unit })
       )}
     </Field>
   );
-}
-
-// =====================================================================
-//  Тумблер 3: Потребность в закупке (только просмотр)
-// =====================================================================
-function Purchase({ data }) {
-  const items = data.items || [];
-  const totals = data.totals || {};
-  // Существующие = есть ID любого МП (nm_id для WB, product_id для OZON).
-  const hasId = (i) => i.nm_id != null || i.product_id != null;
-  const existing = items.filter(hasId);
-  const news = items.filter((i) => !hasId(i));
-
-  return (
-    <>
-      <div style={{ display: "flex", gap: 10, marginBottom: 16, flexWrap: "wrap" }}>
-        <Kpi label="К закупке шт" value={num(totals.qty_needed)} />
-        <Kpi label="Бюджет закупки" value={money(totals.budget_rub)} />
-        <Kpi label="Горизонт покрытия" value={(data.coverage || 45) + " дней"} />
-      </div>
-
-      <div style={{ overflowX: "auto", border: `1px solid ${C.line}`, borderRadius: 10, background: C.surface, marginBottom: 14 }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-          <thead>
-            <tr style={{ background: C.surfaceAlt, borderBottom: `1px solid ${C.line}` }}>
-              <Th>Товар</Th>
-              <Th right>План шт</Th>
-              <Th right>Остаток</Th>
-              <Th right>К закупке</Th>
-              <Th right>Бюджет ₽</Th>
-              <Th right>Дни до OOS</Th>
-            </tr>
-          </thead>
-          <tbody>
-            {existing.map((it) => (
-              <tr key={it.id || it.nm_id || it.product_id} style={{ borderBottom: `1px solid ${soft("line", 20)}` }}>
-                <Td left><strong>{it.sku_label}</strong><div style={{ fontSize: 11, color: C.faint }}>{it.platform === "OZON" ? `pid ${it.product_id}` : `nm ${it.nm_id}`} · {it.platform}</div></Td>
-                <Td right>{num(it.qty_plan)}</Td>
-                <Td right>{num(it.stock_now)}</Td>
-                <Td right style={{ fontWeight: 700 }}>{num(it.qty_needed)}</Td>
-                <Td right>{money(it.budget_rub)}</Td>
-                <Td right><DaysToOos v={it.days_to_oos} /></Td>
-              </tr>
-            ))}
-            <tr style={{ background: C.surfaceAlt, borderTop: `2px solid ${C.line}`, fontWeight: 800 }}>
-              <td style={tdFootL}>Итого ({existing.length})</td>
-              <td style={tdFootR}>—</td>
-              <td style={tdFootR}>—</td>
-              <td style={tdFootR}>{num(totals.qty_needed)}</td>
-              <td style={tdFootR}>{money(totals.budget_rub)}</td>
-              <td style={tdFootR}>—</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      {news.length > 0 && (
-        <div style={{ padding: 14, border: `1px solid ${soft("pink", 27)}`, borderRadius: 10, background: `${soft("pink", 3)}` }}>
-          <div style={{ fontWeight: 700, marginBottom: 8 }}>🆕 Новые SKU (заказать к старту)</div>
-          {news.map((it) => (
-            <div key={it.id} style={{ fontSize: 12.5, marginBottom: 4 }}>
-              <strong>{it.sku_label}</strong> — план {num(it.qty_plan)} шт, нет остатка/себестоимости.
-            </div>
-          ))}
-        </div>
-      )}
-    </>
-  );
-}
-
-function DaysToOos({ v }) {
-  if (v == null) return <span style={{ color: C.faint }}>—</span>;
-  const color = v < 7 ? C.neg : v < 14 ? C.accent : C.pos;
-  return <span style={{ color, fontWeight: 600 }}>{num(v)} дн</span>;
 }
 
 // =====================================================================

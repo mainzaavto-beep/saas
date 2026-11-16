@@ -27,6 +27,7 @@
 import { NextResponse } from "next/server";
 import { DatabaseSync, tenantQuery } from "@/lib/db.js";
 import { withCabinet } from "@/lib/withCabinet.js";
+import { planInDirectorySql, loadPlanDirectory } from "@/lib/salesPlanDirectory.js";
 import { wbSold, wbAdTotal, wbProfitProduct } from "@/lib/wbMetrics.js";
 import { ozAdSpend, ozProfitProduct } from "@/lib/ozonMetrics.js";
 import { normalizeTaxMode } from "@/lib/tax.js";
@@ -49,6 +50,8 @@ function monthBounds(period) {
 export const GET = withCabinet(async (req, { cabinet }) => {
   const url = new URL(req.url);
   const period = url.searchParams.get("period");
+  // ВРЕМЕННО: ?legacy=1 — только чтение для страницы сравнения /fin-plan-old (строки вне справочника видны).
+  const legacy = url.searchParams.get("legacy") === "1";
   const platform = url.searchParams.get("platform");
   if (!period || !/^\d{4}-\d{2}$/.test(period)) {
     return NextResponse.json({ error: "period must be YYYY-MM" }, { status: 400 });
@@ -64,6 +67,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
             price_no_spp, cost_plan, launch_date, is_new_sku, status, approved
      FROM tenant.sales_plan
      WHERE period = $1 AND platform = $2 AND status = 'active'
+       AND ${legacy ? "TRUE" : planInDirectorySql()}
      ORDER BY COALESCE(nm_id, 0), COALESCE(product_id, 0), sku_label`,
     [period, platform]
   );
@@ -244,5 +248,14 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     items.push(item);
   }
 
-  return NextResponse.json({ count: items.length, items });
+  // Артикулы из «Справочника артикулов» — единственный источник для формы «+ Добавить SKU».
+  const directory = await loadPlanDirectory(platform);
+  // Месяц заведён кнопкой «Создать план на месяц» или в нём уже есть строки (любой площадки).
+  // monthRows — строк плана месяца на всех площадках (для подтверждения «Удалить план месяца»).
+  const [mc] = await tenantQuery(
+    `SELECT EXISTS (SELECT 1 FROM tenant.sales_plan_months WHERE period = $1) AS created,
+            (SELECT count(*)::int FROM tenant.sales_plan sp WHERE sp.period = $1 AND sp.status = 'active' AND ${planInDirectorySql("sp")}) AS rows`,
+    [period]);
+  return NextResponse.json({ count: items.length, items, directory,
+    monthCreated: !!mc?.created || (mc?.rows || 0) > 0, monthRows: mc?.rows || 0 });
 });
