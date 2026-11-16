@@ -36,6 +36,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   for (const a of directory) {
     const p = (a.links || []).find((l) => l.photo)?.photo;
     if (p) catalogPhotos[`a:${a.id}`] = p;
+    if (a.photo) photos[`a:${a.id}`] = a.photo; // фото модели из справочника — первым (16.11.2026)
   }
   const suppliers = [...new Set([...outflows, ...qtyEntries].map((e) => e.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
   return NextResponse.json({ ok: true, outflows, qtyEntries, settings, planNoCost: plan.missing, photos, catalogPhotos, today,

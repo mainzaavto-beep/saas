@@ -5,6 +5,7 @@
 // Контакт поставщика и документы заказа сюда не попадают (owner-only, см. purchase-orders).
 import { NextResponse } from "next/server";
 import { withCabinet } from "@/lib/withCabinet.js";
+import { tenantQuery } from "@/lib/db.js";
 import { loadAllBundles } from "@/lib/purchaseOrdersData.js";
 import { loadDirectory } from "@/lib/purchaseItemsData.js";
 import { buildItems, todayMsk } from "@/lib/purchaseItems.js";
@@ -20,6 +21,16 @@ const bad = (error, status = 400) => NextResponse.json({ error }, { status });
 const ok = (extra = {}) => NextResponse.json({ ok: true, ...extra });
 const posId = (v) => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
 
+// Ключ a:<id> живой модели → фото пишется в справочник (supplier_articles.photo). true — записали.
+async function setModelPhoto(key, photo) {
+  const m = /^a:(\d+)$/.exec(key);
+  if (!m) return false;
+  const r = await tenantQuery(
+    `UPDATE tenant.supplier_articles SET photo = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+    [Number(m[1]), photo]);
+  return r.length > 0;
+}
+
 export const GET = withCabinet(async (req, { cabinet }) => {
   const today = todayMsk();
   const bundles = await loadAllBundles();
@@ -33,6 +44,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   for (const a of directory) {
     const p = (a.links || []).find((l) => l.photo)?.photo;
     if (p) catalogPhotos[`a:${a.id}`] = p;
+    if (a.photo) photos[`a:${a.id}`] = a.photo; // фото модели из справочника — первым (16.11.2026)
   }
   const suppliers = [...new Set(entries.map((e) => e.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
   const articles = directory.map((a) => ({ code: a.code, supplier: a.supplier }));
@@ -64,6 +76,8 @@ export const POST = withCabinet(async (req, { session }) => {
     if (b.photo === undefined) return bad("нет фото");
     const v = validatePhotoInput({ key: b.key, photo: b.photo });
     if (!v.ok) return bad(v.error);
+    // Товар — модель справочника: одно фото на модель, пишем в справочник, а не второй копией в план.
+    if (await setModelPhoto(v.value.key, v.value.photo)) return ok();
     await setPlanPhoto(v.value.key, v.value.photo);
     return ok();
   }
@@ -71,6 +85,7 @@ export const POST = withCabinet(async (req, { session }) => {
   if (action === "photo_clear") {
     const v = validatePhotoInput({ key: b.key });
     if (!v.ok) return bad(v.error);
+    await setModelPhoto(v.value.key, null);
     await clearPlanPhoto(v.value.key);
     return ok();
   }

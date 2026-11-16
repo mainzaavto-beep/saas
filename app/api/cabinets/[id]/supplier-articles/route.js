@@ -1,13 +1,16 @@
-// /api/cabinets/[id]/supplier-articles — справочник «артикул поставщика ↔ наши артикулы на площадках»
-// (15.11.2026, миграция 078). У поставщика артикул один, у нас на WB/Ozon их может быть несколько — привязка
-// здесь. Справочник ничего не считает и никуда не пишет, кроме своих двух таблиц: по нему «Товары в закупке»
-// собирают позиции разных заказов в один товар. Правила — lib/purchaseItems.js, БД — lib/purchaseItemsData.js.
+// /api/cabinets/[id]/supplier-articles — справочник моделей (16.11.2026, миграции 078/082). Главная строка —
+// внутренний артикул продавца (модель, размеры внутри); к нему — названия/артикулы у поставщиков (несколько
+// поставщиков), карточки WB/Ozon (несколько на каждой площадке) и фото. По справочнику «Товары в закупке», план,
+// график денег и «Потребность» собирают позиции заказов в один товар. Пишет только свои таблицы (+ перенос
+// сохранённого под старым ключом товара — carryOverLabelData). Правила — lib/purchaseItems.js, БД —
+// lib/purchaseItemsData.js. Спека docs/superpowers/specs/2026-11-16-internal-articles-directory-design.md.
 import { NextResponse } from "next/server";
 import { withCabinet } from "@/lib/withCabinet.js";
 import { tenantQuery } from "@/lib/db.js";
 import { loadAllBundles } from "@/lib/purchaseOrdersData.js";
-import { loadDirectory } from "@/lib/purchaseItemsData.js";
-import { directoryUsage, validateArticleInput, validateLinkInput } from "@/lib/purchaseItems.js";
+import { loadDirectory, carryOverLabelData } from "@/lib/purchaseItemsData.js";
+import { normLabel, directoryUsage, directoryConflict, validateArticleInput, validateAliasInput, validateLinkInput } from "@/lib/purchaseItems.js";
+import { validatePhotoInput } from "@/lib/productionPlan.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,29 +28,39 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   return NextResponse.json({ ok: true, items, unbound, suppliers, role: cabinet.role });
 });
 
-// Живой артикул с тем же кодом (без учёта регистра и пробелов по краям) — кроме самого себя.
-async function codeTaken(code, exceptId = null) {
-  const rows = await tenantQuery(
-    `SELECT id FROM tenant.supplier_articles
-      WHERE deleted_at IS NULL AND lower(btrim(code)) = lower(btrim($1)) AND ($2::bigint IS NULL OR id <> $2)`,
-    [code, exceptId]);
-  return rows.length > 0;
+async function insertAlias(articleId, alias) {
+  await tenantQuery(
+    `INSERT INTO tenant.supplier_article_aliases (cabinet_id, article_id, supplier, code)
+     VALUES (current_setting('app.cabinet_id')::bigint, $1, $2, $3)`, [articleId, alias.supplier, alias.code]);
+  await carryOverLabelData(articleId, alias.code);
 }
 
 export const POST = withCabinet(async (req, { cabinet }) => {
   const b = await req.json().catch(() => ({}));
   const action = b?.action;
+  const directory = await loadDirectory();
 
-  // Действия без id артикула — до проверки id.
+  // Действия без id модели — до проверки id.
   if (action === "create") {
     const v = validateArticleInput(b);
     if (!v.ok) return bad(v.error);
-    if (await codeTaken(v.value.code)) return bad(`артикул «${v.value.code}» уже есть в справочнике`);
+    let alias = null;
+    if (b.alias) {
+      const va = validateAliasInput(b.alias);
+      if (!va.ok) return bad(va.error);
+      alias = va.value;
+    }
+    const conflict = directoryConflict(directory, { code: v.value.code, aliasCode: alias?.code }, null);
+    if (conflict) return bad(conflict);
     const r = await tenantQuery(
-      `INSERT INTO tenant.supplier_articles (cabinet_id, supplier, code, name, note)
-       VALUES (current_setting('app.cabinet_id')::bigint, $1, $2, $3, $4) RETURNING id`,
-      [v.value.supplier, v.value.code, v.value.name, v.value.note]);
-    return ok({ id: Number(r[0].id) });
+      `INSERT INTO tenant.supplier_articles (cabinet_id, code, name, note)
+       VALUES (current_setting('app.cabinet_id')::bigint, $1, $2, $3) RETURNING id`,
+      [v.value.code, v.value.name, v.value.note]);
+    const id = Number(r[0].id);
+    await carryOverLabelData(id, v.value.code);
+    if (v.value.name) await carryOverLabelData(id, v.value.name);
+    if (alias) await insertAlias(id, alias);
+    return ok({ id });
   }
 
   if (action === "link_delete") {
@@ -58,25 +71,61 @@ export const POST = withCabinet(async (req, { cabinet }) => {
     return ok();
   }
 
+  if (action === "alias_delete") {
+    const aliasId = posId(b.alias_id);
+    if (!aliasId) return bad("alias_id обязателен");
+    const r = await tenantQuery(`DELETE FROM tenant.supplier_article_aliases WHERE id = $1 RETURNING id`, [aliasId]);
+    if (!r.length) return bad("название не найдено", 404);
+    return ok();
+  }
+
   const id = posId(b?.id);
   if (!id) return bad("id обязателен");
   const cur = (await tenantQuery(
-    `SELECT id, supplier, code, name, note FROM tenant.supplier_articles WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [id]))[0];
-  if (!cur) return bad("артикул не найден", 404);
+    `SELECT id, code, name, note FROM tenant.supplier_articles WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [id]))[0];
+  if (!cur) return bad("модель не найдена", 404);
 
   if (action === "update") {
     const v = validateArticleInput({ ...cur, ...b });
     if (!v.ok) return bad(v.error);
-    if (await codeTaken(v.value.code, id)) return bad(`артикул «${v.value.code}» уже есть в справочнике`);
+    const conflict = directoryConflict(directory, { code: v.value.code }, id);
+    if (conflict) return bad(conflict);
     await tenantQuery(
-      `UPDATE tenant.supplier_articles SET supplier = $2, code = $3, name = $4, note = $5, updated_at = now() WHERE id = $1`,
-      [id, v.value.supplier, v.value.code, v.value.name, v.value.note]);
+      `UPDATE tenant.supplier_articles SET code = $2, name = $3, note = $4, updated_at = now() WHERE id = $1`,
+      [id, v.value.code, v.value.name, v.value.note]);
+    if (v.value.code !== cur.code) await carryOverLabelData(id, v.value.code);
+    if (v.value.name && v.value.name !== cur.name) await carryOverLabelData(id, v.value.name);
     return ok();
   }
 
-  // Удаление мягкое: строка и её привязки остаются в БД, из справочника пропадают.
+  // Удаление модели мягкое; названия у поставщиков удаляются жёстко, чтобы их можно было отдать другой модели.
+  // Привязки карточек остаются в БД (читаются только у живых моделей).
   if (action === "delete") {
+    await tenantQuery(`DELETE FROM tenant.supplier_article_aliases WHERE article_id = $1`, [id]);
     await tenantQuery(`UPDATE tenant.supplier_articles SET deleted_at = now(), updated_at = now() WHERE id = $1`, [id]);
+    return ok();
+  }
+
+  if (action === "alias_add") {
+    const va = validateAliasInput(b);
+    if (!va.ok) return bad(va.error);
+    const conflict = directoryConflict(directory, { aliasCode: va.value.code }, id);
+    if (conflict) return bad(conflict);
+    const own = directory.find((a) => a.id === id);
+    if ((own?.aliases || []).some((al) => normLabel(al.code) === normLabel(va.value.code))) return ok({ duplicate: true });
+    await insertAlias(id, va.value);
+    return ok();
+  }
+
+  if (action === "photo_set" || action === "photo_clear") {
+    let photo = null;
+    if (action === "photo_set") {
+      if (b.photo === undefined) return bad("нет фото");
+      const v = validatePhotoInput({ key: `a:${id}`, photo: b.photo });
+      if (!v.ok) return bad(v.error);
+      photo = v.value.photo;
+    }
+    await tenantQuery(`UPDATE tenant.supplier_articles SET photo = $2, updated_at = now() WHERE id = $1`, [id, photo]);
     return ok();
   }
 
@@ -84,13 +133,13 @@ export const POST = withCabinet(async (req, { cabinet }) => {
     const v = validateLinkInput(b);
     if (!v.ok) return bad(v.error);
     const l = v.value;
-    // Один наш артикул — один артикул поставщика: иначе непонятно, к какому товару относить позицию заказа.
+    // Одна карточка — одна модель: иначе непонятно, к какому товару относить позицию заказа.
     const other = (await tenantQuery(
       `SELECT sa.code FROM tenant.supplier_article_links k
          JOIN tenant.supplier_articles sa ON sa.cabinet_id = k.cabinet_id AND sa.id = k.supplier_article_id AND sa.deleted_at IS NULL
         WHERE k.platform = $1 AND COALESCE(k.nm_id, k.product_id) = $2 AND k.supplier_article_id <> $3 LIMIT 1`,
       [l.platform, l.platform === "wb" ? l.nm_id : l.product_id, id]))[0];
-    if (other) return bad(`этот артикул уже привязан к «${other.code}» — сначала отвяжите его там`);
+    if (other) return bad(`эта карточка уже привязана к модели «${other.code}» — сначала отвяжите её там`);
     const r = await tenantQuery(
       `INSERT INTO tenant.supplier_article_links (cabinet_id, supplier_article_id, platform, nm_id, product_id, variant)
        VALUES (current_setting('app.cabinet_id')::bigint, $1, $2, $3, $4, $5)
