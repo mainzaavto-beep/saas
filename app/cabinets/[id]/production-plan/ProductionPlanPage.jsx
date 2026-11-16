@@ -6,6 +6,7 @@
 // (ещё не заказаны). Расчёт — lib/productionPlan.js, данные — роут production-plan.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { C, soft } from "@/lib/palette.js";
+import { shrink } from "@/lib/photoShrink.js";
 import { addDays, normLabel, DELIVERY_DAYS_DEFAULT } from "@/lib/purchaseItems.js";
 import {
   buildPlanGrid, knownProducts, photoFor, planHorizon, monthLabel, PLAN_MODES, PLAN_MODE_LABELS, PLAN_SCALES,
@@ -28,29 +29,6 @@ const CSS = `
 .pp-ph:hover .pp-x{display:flex}
 `;
 
-// Картинка → уменьшенный JPEG (длинная сторона ≤ 200 px): в БД лежит маленькая плашка, не оригинал.
-function shrink(file) {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const k = Math.min(1, 200 / Math.max(img.width, img.height, 1));
-      const cv = document.createElement("canvas");
-      cv.width = Math.max(1, Math.round(img.width * k));
-      cv.height = Math.max(1, Math.round(img.height * k));
-      const ctx = cv.getContext("2d");
-      ctx.fillStyle = "white";
-      ctx.fillRect(0, 0, cv.width, cv.height);
-      ctx.drawImage(img, 0, 0, cv.width, cv.height);
-      URL.revokeObjectURL(url);
-      resolve(cv.toDataURL("image/jpeg", 0.82));
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("не удалось прочитать картинку")); };
-    img.src = url;
-  });
-}
-
-// Ключ, под которым лежит СВОЁ фото товара (его можно убрать); null — фото нет либо оно из каталога площадки.
 function ownPhotoKey(group, photos) {
   if (photos[group.key]) return group.key;
   for (const l of [normLabel(group.label), ...(group.labels || [])]) if (photos[`l:${l}`]) return `l:${l}`;

@@ -15,7 +15,8 @@ const { query } = await import('../lib/db.js');
 const CAB = Number(process.argv[2] || 1);
 if (CAB !== 1) { console.error('смоук пишет в БД — только кабинет #1'); process.exit(2); }
 const BASE = process.argv[3] || 'http://127.0.0.1:3200';
-const CODE = '__smoke-art-1', CODE2 = '__smoke-art-2';
+const CODE = '__smoke-art-1', CODE2 = '__smoke-art-2', MODEL = '__smoke-model-1', ALIAS_A = '__smoke-alias-a', ALIAS_B = '__smoke-alias-b';
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 let failed = 0;
 const check = (name, cond, detail = '') => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${cond ? '' : '  ' + JSON.stringify(detail).slice(0, 400)}`); if (!cond) failed++; };
 
@@ -152,6 +153,45 @@ try {
   } else {
     console.log('SKIP  привязки: в кабинете нет артикулов WB');
   }
+  // ---- модель = внутренний артикул (16.11.2026): названия у поставщиков, выбор из списка, фото, перенос старого ключа ----
+  {
+    const P = (action, b) => api(own, 'purchase-orders', 'POST', { action, order_id: orderId, ...b });
+    const la = (await P('line_add', { label: ALIAS_A, variant: 'M', qty: 7, price_cny: 5 })).data.id;
+    const lb = (await P('line_add', { label: ALIAS_B, variant: 'L', qty: 3, price_cny: 5 })).data.id;
+    const mc = await api(own, 'supplier-articles', 'POST', { action: 'create', code: MODEL, name: 'смоук-модель', alias: { code: ALIAS_A, supplier: 'Фабрика А' } });
+    check('модель с названием поставщика создана', mc.status === 200 && mc.data.id > 0, mc);
+    const mid = mc.data.id;
+    check('название поставщика = чужой код → 400', (await api(own, 'supplier-articles', 'POST', { action: 'alias_add', id: mid, code: CODE })).status === 400);
+    check('код модели = чужое название поставщика → 400', (await api(own, 'supplier-articles', 'POST', { action: 'create', code: ` ${ALIAS_A.toUpperCase()} ` })).status === 400);
+    await admin.query(`INSERT INTO tenant.production_plan_photos (cabinet_id, key, photo) VALUES ($1, $2, $3) ON CONFLICT (cabinet_id, key) DO UPDATE SET photo = EXCLUDED.photo`, [CAB, `l:${ALIAS_B}`, PNG]);
+    check('второе название поставщика → 200', (await api(own, 'supplier-articles', 'POST', { action: 'alias_add', id: mid, code: ALIAS_B, supplier: 'Фабрика Б' })).status === 200);
+    const dm = await api(own, 'supplier-articles');
+    const mdl = (dm.data.items || []).find((x) => x.id === mid);
+    check('у модели 2 названия поставщика', mdl?.aliases?.length === 2, mdl);
+    check('фото плана под старым ключом переехало в модель', mdl?.photo === PNG, mdl?.photo?.slice(0, 40));
+    const left = (await admin.query(`SELECT count(*)::int AS n FROM tenant.production_plan_photos WHERE cabinet_id=$1 AND key=$2`, [CAB, `l:${ALIAS_B}`])).rows[0].n;
+    check('старое фото плана убрано', left === 0, left);
+    check('выбор несуществующей модели → 400', (await P('line_update', { id: lb, article_id: 999999999 })).status === 400);
+    const lc = await P('line_add', { label: 'смоук без названия', qty: 2, price_cny: 5, article_id: mid });
+    check('позиция с моделью из списка → 200', lc.status === 200, lc);
+    const pi = await api(own, 'purchase-items');
+    const rowsM = (pi.data.rows || []).filter((x) => [la, lb, lc.data.id].includes(x.lineId));
+    check('3 позиции (2 названия поставщиков + выбор из списка) — один товар модели',
+      rowsM.length === 3 && rowsM.every((x) => x.groupKey === `a:${mid}` && x.groupLabel === MODEL), rowsM.map((x) => [x.lineId, x.groupKey]));
+    check('фото модели в «Товарах в закупке»', rowsM.every((x) => x.photo === PNG));
+    const pp = await api(own, 'production-plan');
+    check('фото модели в плане', pp.data.photos?.[`a:${mid}`] === PNG);
+    check('фото: не картинка → 400', (await api(own, 'supplier-articles', 'POST', { action: 'photo_set', id: mid, photo: 'data:image/svg+xml;base64,AA==' })).status === 400);
+    check('фото удалено → 200', (await api(own, 'supplier-articles', 'POST', { action: 'photo_clear', id: mid })).status === 200);
+    const alB = mdl.aliases.find((x) => x.code === ALIAS_B);
+    check('убрать название → 200', (await api(own, 'supplier-articles', 'POST', { action: 'alias_delete', alias_id: alB.id })).status === 200);
+    check('удаление модели → 200', (await api(own, 'supplier-articles', 'POST', { action: 'delete', id: mid })).status === 200);
+    const freed = (await admin.query(`SELECT count(*)::int AS n FROM tenant.supplier_article_aliases WHERE cabinet_id=$1 AND article_id=$2`, [CAB, mid])).rows[0].n;
+    check('названия удалённой модели освободились', freed === 0, freed);
+    const pi2 = await api(own, 'purchase-items');
+    const rc = (pi2.data.rows || []).find((x) => x.lineId === lc.data.id);
+    check('позиция с удалённой моделью идёт своей строкой по названию', rc?.groupKey === 'l:смоук без названия', rc?.groupKey);
+  }
   check('переименование → 200', (await api(own, 'supplier-articles', 'POST', { action: 'update', id: aid, name: 'тест 2' })).status === 200);
   check('удаление из справочника → 200', (await api(own, 'supplier-articles', 'POST', { action: 'delete', id: aid })).status === 200);
   const d3 = await api(own, 'supplier-articles');
@@ -165,7 +205,12 @@ try {
   // Уборка — от админа, только своё: тестовые артикулы справочника (по коду) и тестовый заказ целиком.
   await admin.query(`DELETE FROM tenant.supplier_article_links WHERE cabinet_id=$1 AND supplier_article_id IN
     (SELECT id FROM tenant.supplier_articles WHERE cabinet_id=$1 AND code IN ($2, $3))`, [CAB, CODE, CODE2]);
-  await admin.query(`DELETE FROM tenant.supplier_articles WHERE cabinet_id=$1 AND code IN ($2, $3)`, [CAB, CODE, CODE2]);
+  await admin.query(`DELETE FROM tenant.supplier_article_aliases WHERE cabinet_id=$1 AND article_id IN
+    (SELECT id FROM tenant.supplier_articles WHERE cabinet_id=$1 AND code IN ($2, $3, $4))`, [CAB, CODE, CODE2, MODEL]);
+  await admin.query(`DELETE FROM tenant.supplier_article_links WHERE cabinet_id=$1 AND supplier_article_id IN
+    (SELECT id FROM tenant.supplier_articles WHERE cabinet_id=$1 AND code = $2)`, [CAB, MODEL]);
+  await admin.query(`DELETE FROM tenant.production_plan_photos WHERE cabinet_id=$1 AND key IN ($2, $3)`, [CAB, `l:${ALIAS_A}`, `l:${ALIAS_B}`]);
+  await admin.query(`DELETE FROM tenant.supplier_articles WHERE cabinet_id=$1 AND code IN ($2, $3, $4)`, [CAB, CODE, CODE2, MODEL]);
   if (orderId) {
     // Оплат и платной логистики у тестового заказа нет — строк ДДС он не создаёт (в ДДС смоук не пишет, гард ddsGuard).
     const dds = (await admin.query(`SELECT count(*)::int AS n FROM tenant.dds_movements WHERE cabinet_id=$1 AND source_ref LIKE $2`, [CAB, `order:${orderId}:%`])).rows[0].n;
