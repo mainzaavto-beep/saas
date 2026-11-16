@@ -60,6 +60,12 @@ async function afterChange(orderId) {
   await refreshOrderStatus(orderId);
 }
 
+// Живая модель справочника (supplier_articles, миграция 082) — для article_id позиции.
+async function modelAlive(id) {
+  const r = await tenantQuery(`SELECT 1 FROM tenant.supplier_articles WHERE id = $1 AND deleted_at IS NULL`, [id]);
+  return r.length > 0;
+}
+
 export const POST = withCabinet(async (req, { session, cabinet }) => {
   const b = await req.json();
   const action = b?.action;
@@ -132,12 +138,16 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
     const v = validateLineInput(await fillFromCatalog(raw));
     if (!v.ok) return bad(v.error);
     const l = v.value;
+    if (l.article_id && !(await modelAlive(l.article_id))) {
+      if (action === "line_add") return bad("модель не найдена в справочнике");
+      l.article_id = null; // копия позиции с удалённой моделью
+    }
     const r = await tenantQuery(
       `INSERT INTO tenant.purchase_order_lines (cabinet_id, order_id, platform, nm_id, product_id, label, variant, qty,
-         price_cny, weight_kg, photo_url, note, prod_dt, delivery_dt, stage)
-       VALUES (current_setting('app.cabinet_id')::bigint, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+         price_cny, weight_kg, photo_url, note, prod_dt, delivery_dt, stage, article_id)
+       VALUES (current_setting('app.cabinet_id')::bigint, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
       [orderId, l.platform, l.nm_id, l.product_id, l.label, l.variant, l.qty, l.price_cny, l.weight_kg, l.photo_url, l.note,
-        l.prod_dt, l.delivery_dt, l.stage]);
+        l.prod_dt, l.delivery_dt, l.stage, l.article_id]);
     await afterChange(orderId);
     return ok({ id: Number(r[0].id) });
   }
@@ -159,12 +169,14 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
     if (!v.ok) return bad(v.error);
     const l = v.value;
     if (l.qty < shippedOf(cur.id)) return bad(`уже отправлено ${shippedOf(cur.id)} шт — меньше нельзя`);
+    // Модель проверяем, только если её выбрали в этом запросе: старая мёртвая ссылка не мешает править позицию.
+    if (b.article_id !== undefined && l.article_id && !(await modelAlive(l.article_id))) return bad("модель не найдена в справочнике");
     await tenantQuery(
       `UPDATE tenant.purchase_order_lines SET platform = $2, nm_id = $3, product_id = $4, label = $5, variant = $6,
          qty = $7, price_cny = $8, weight_kg = $9, photo_url = $10, note = $11, prod_dt = $12, delivery_dt = $13,
-         stage = $14, updated_at = now() WHERE id = $1`,
+         stage = $14, article_id = $15, updated_at = now() WHERE id = $1`,
       [cur.id, l.platform, l.nm_id, l.product_id, l.label, l.variant, l.qty, l.price_cny, l.weight_kg, l.photo_url, l.note,
-        l.prod_dt, l.delivery_dt, l.stage]);
+        l.prod_dt, l.delivery_dt, l.stage, l.article_id]);
     await afterChange(orderId);
     return ok();
   }

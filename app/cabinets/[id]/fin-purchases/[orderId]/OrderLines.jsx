@@ -1,9 +1,10 @@
 "use client";
 import { C, soft } from "@/lib/palette.js";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import CatalogPicker from "./CatalogPicker";
+import ModelPicker from "./ModelPicker";
 import { inp, btn } from "./styles";
-import { lineDates, PROD_DAYS_DEFAULT, DELIVERY_DAYS_DEFAULT } from "@/lib/purchaseItems.js";
+import { lineDates, articleMatcher, normLabel, PROD_DAYS_DEFAULT, DELIVERY_DAYS_DEFAULT } from "@/lib/purchaseItems.js";
 
 const nf0 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
 const nf2 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
@@ -15,12 +16,47 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit }) {
   const [pick, setPick] = useState(null);      // выбранный артикул для новой строки
   const [picking, setPicking] = useState(null); // 'new' | line id
   const [bulk, setBulk] = useState({ prod_dt: "", delivery_dt: "" }); // даты сразу всем позициям
+  const [models, setModels] = useState(null);  // справочник моделей (внутренний артикул), для выбора и меток
+  const [model, setModel] = useState(null);    // выбранная модель для новой строки
+  const [modeling, setModeling] = useState(null); // 'new' | line id — открыт выбор модели
   const calcBy = new Map(d.calc.lines.map((l) => [l.id, l]));
 
+  useEffect(() => {
+    let live = true;
+    fetch(`/api/cabinets/${cabinetId}/supplier-articles`).then((r) => r.json())
+      .then((j) => { if (live) setModels(j.items || []); })
+      .catch((e) => { console.error("supplier-articles", e); if (live) setModels([]); });
+    return () => { live = false; };
+  }, [cabinetId]);
+  const byId = useMemo(() => new Map((models || []).map((m) => [Number(m.id), m])), [models]);
+  const match = useMemo(() => articleMatcher(models || []), [models]);
+  // Текст позиции для выбранной модели: название у поставщика этого заказа, иначе внутренний артикул.
+  const labelFor = (m) => (m.aliases || []).find((a) => a.supplier && normLabel(a.supplier) === normLabel(d.order.supplier))?.code || m.code;
+
   async function addLine() {
-    const body = { ...add, label: add.label || pick?.label || "", platform: pick?.platform || null, nm_id: pick?.nm_id, product_id: pick?.product_id };
-    if (await post("line_add", body)) { setAdd(EMPTY); setPick(null); }
+    const body = { ...add, label: add.label || pick?.label || (model ? labelFor(model) : ""), platform: pick?.platform || null,
+      nm_id: pick?.nm_id, product_id: pick?.product_id, article_id: model?.id || null };
+    if (await post("line_add", body)) { setAdd(EMPTY); setPick(null); setModel(null); }
   }
+  // Метка модели у позиции: выбрана из списка (можно снять) либо найдена по названию/карточке (подсказка).
+  const modelTag = (l) => {
+    const chosen = l.article_id ? byId.get(Number(l.article_id)) : null;
+    const found = chosen || match(l);
+    const open = () => canEdit && setModeling(l.id);
+    return (
+      <span style={{ marginLeft: 6, fontSize: 12, whiteSpace: "nowrap" }}>
+        {chosen ? (
+          <span title="модель выбрана из справочника" style={{ color: C.accent, fontWeight: 600, cursor: canEdit ? "pointer" : "default" }} onClick={open}>◆ {chosen.code}</span>
+        ) : found ? (
+          <span title="модель найдена по названию или карточке — нажмите, чтобы выбрать явно" style={{ color: C.muted, cursor: canEdit ? "pointer" : "default" }} onClick={open}>≈ {found.code}</span>
+        ) : models ? (
+          <span style={{ color: C.muted, cursor: canEdit ? "pointer" : "default" }} onClick={open}>＋ модель</span>
+        ) : null}
+        {chosen && canEdit && <span title="не из справочника — сопоставлять по названию" style={{ color: C.muted, cursor: "pointer", marginLeft: 4 }}
+          onClick={() => post("line_update", { id: l.id, article_id: null })}>×</span>}
+      </span>
+    );
+  };
   const cell = (l, k, w = 70, type = "text") => (
     <input key={`${k}:${l[k] ?? ""}`} type={type} defaultValue={l[k] ?? ""} disabled={!canEdit || busy} style={{ ...inp, width: w, textAlign: type === "number" ? "right" : "left" }}
       onBlur={(e) => { if (e.target.value !== String(l[k] ?? "")) post("line_update", { id: l.id, [k]: e.target.value }); }} />
@@ -88,6 +124,13 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit }) {
                   <span style={{ color: C.muted, marginLeft: 6, cursor: canEdit ? "pointer" : "default" }} onClick={() => canEdit && setPicking(l.id)}>
                     {l.platform === "wb" ? `WB ${l.nm_id}` : l.platform === "ozon" ? `Ozon ${l.article || l.product_id}` : "＋ артикул"}
                   </span>
+                  {modelTag(l)}
+                  {modeling === l.id && (
+                    <div style={{ position: "absolute", zIndex: 6, top: "100%", left: 0 }}>
+                      <ModelPicker models={models} onCancel={() => setModeling(null)}
+                        onPick={async (m) => { if (await post("line_update", { id: l.id, article_id: m.id, label: l.label || labelFor(m) })) setModeling(null); }} />
+                    </div>
+                  )}
                   {picking === l.id && (
                     <div style={{ position: "absolute", zIndex: 5, top: "100%", left: 0 }}>
                       <CatalogPicker cabinetId={cabinetId} onCancel={() => setPicking(null)}
@@ -122,7 +165,15 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit }) {
           {canEdit && (
             <tr>
               <td style={{ padding: 6, position: "relative" }}>
-                <input value={add.label} onChange={(e) => setAdd({ ...add, label: e.target.value })} placeholder={pick ? pick.label : "Название или выберите артикул →"} style={{ ...inp, width: 220 }} />
+                <input value={add.label} onChange={(e) => setAdd({ ...add, label: e.target.value })}
+                  placeholder={model ? labelFor(model) : pick ? pick.label : "Название, модель или артикул →"} style={{ ...inp, width: 220 }} />
+                <span style={{ color: C.accent, marginLeft: 6, cursor: "pointer", fontSize: 12 }} onClick={() => setModeling("new")}>{model ? `◆ ${model.code}` : "＋ модель"}</span>
+                {model && <span title="убрать модель" style={{ color: C.muted, cursor: "pointer", marginLeft: 4 }} onClick={() => setModel(null)}>×</span>}
+                {modeling === "new" && (
+                  <div style={{ position: "absolute", zIndex: 6, top: "100%", left: 0 }}>
+                    <ModelPicker models={models} onCancel={() => setModeling(null)} onPick={(m) => { setModel(m); setModeling(null); }} />
+                  </div>
+                )}
                 <span style={{ color: C.accent, marginLeft: 6, cursor: "pointer" }} onClick={() => setPicking("new")}>{pick ? `${pick.platform === "wb" ? "WB" : "Ozon"} ✓` : "＋ артикул"}</span>
                 {picking === "new" && (
                   <div style={{ position: "absolute", zIndex: 5, top: "100%", left: 0 }}>
