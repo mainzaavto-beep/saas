@@ -27,7 +27,7 @@
 import { NextResponse } from "next/server";
 import { DatabaseSync, tenantQuery } from "@/lib/db.js";
 import { withCabinet } from "@/lib/withCabinet.js";
-import { planInDirectorySql, loadPlanDirectory } from "@/lib/salesPlanDirectory.js";
+import { planInDirectorySql, loadPlanDirectory, planRowSkus } from "@/lib/salesPlanDirectory.js";
 import { wbSold, wbAdTotal, wbProfitProduct } from "@/lib/wbMetrics.js";
 import { ozAdSpend, ozProfitProduct } from "@/lib/ozonMetrics.js";
 import { normalizeTaxMode } from "@/lib/tax.js";
@@ -62,7 +62,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
 
   // 1. Строки плана (status='active', не archived).
   const planRows = await tenantQuery(
-    `SELECT id, period, platform, nm_id, product_id, sku_label, category,
+    `SELECT id, period, platform, nm_id, product_id, article_id, sku_label, category,
             qty_plan, buyout_rate_plan, revenue_plan, drr_plan, margin_plan_pct,
             price_no_spp, cost_plan, launch_date, is_new_sku, status, approved
      FROM tenant.sales_plan
@@ -124,13 +124,23 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     } catch {}
   }
 
+  // Модели справочника (внутренние артикулы) с привязками к площадке: строка плана по модели
+  // (article_id, миграция 083) берёт факт по ВСЕМ привязанным артикулам площадки на момент чтения.
+  const directory = legacy ? [] : await loadPlanDirectory(platform);
+  const articles = new Map(directory.map((d) => [d.article_id, d]));
+  const articleSkus = new Map(directory.map((d) => [d.article_id, d.skus]));
+
   // 3. Сборка строк план-факт.
   const today = new Date().toISOString().slice(0, 10);
   const items = [];
   for (const row of planRows) {
     const nm = row.nm_id;
     const pid = row.product_id;
-    const is_new = Boolean(row.is_new_sku) || (nm == null && pid == null);
+    const art = row.article_id != null ? articles.get(Number(row.article_id)) || null : null;
+    const skus = planRowSkus(row, platform, articleSkus);
+    // Модель без карточки на площадке — плана хватает, факта нет (карточку привяжут позже).
+    const noCard = skus.length === 0;
+    const is_new = Boolean(row.is_new_sku) || noCard;
     // Новый SKU, старт ещё не наступил → факт не считаем (ждём launch_date).
     let is_waiting = is_new;
     if (row.launch_date) {
@@ -157,22 +167,31 @@ export const GET = withCabinet(async (req, { cabinet }) => {
       ? round4(marginPlanRub / costTotalPlan) : null;
 
     // Имя/фото/категория из справочника МП (с fallback на sku_label).
+    // Строка по модели: имя/фото модели, иначе — первой привязанной карточки.
     let name = null, imUrl = null, category = row.category || null;
-    if (platform === "WB" && nm != null && wbNames[nm]) {
-      name = wbNames[nm].name;
-      if (!category) category = wbNames[nm].cat;
-      imUrl = wbNames[nm].im;
-    } else if (platform === "OZON" && pid != null && ozNames[pid]) {
-      name = ozNames[pid].name;
-      if (!category) category = ozNames[pid].cat;
-      imUrl = ozNames[pid].im;
+    const card = skus.length ? (platform === "WB" ? wbNames[skus[0]] : platform === "OZON" ? ozNames[skus[0]] : null) : null;
+    if (card) {
+      name = card.name;
+      if (!category) category = card.cat;
+      imUrl = card.im;
+    }
+    if (art) {
+      name = art.name;
+      if (art.photo) imUrl = art.photo;
     }
 
     const item = {
       id: row.id,
+      // period нужен правке ячейки: страница шлёт строку как есть, POST /plan требует period
+      // (без него правка падала «Missing field: period»).
+      period: row.period,
       platform: row.platform,
       nm_id: nm,
       product_id: pid,
+      article_id: row.article_id != null ? Number(row.article_id) : null,
+      article_code: art ? art.code : null,
+      skus,
+      no_card: noCard,
       sku_label: row.sku_label,
       category,
       name,
@@ -218,14 +237,23 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     // «реклама Ozon по товарам», задача 6) — f.profit (marginFactRub) его
     // уже вычитает; ad_spend остаётся тем же источником для drr_fact/roi_fact.
     if (is_waiting) { items.push(item); continue; }
-    if (platform === "WB" && nm == null) { items.push(item); continue; }
-    if (platform === "OZON" && pid == null) { items.push(item); continue; }
+    if (platform !== "WB" && platform !== "OZON") { items.push(item); continue; }
 
-    const qtyFact = platform === "WB" ? (wbSoldMap[nm] || 0) : (ozSold[pid] || 0);
-    const adSp = round2(platform === "WB" ? (wbAd[nm] || 0) : (ozAd[pid] || 0));
-    const f = platform === "WB"
-      ? await wbProfitProduct(wbDb, taxMode, { from, to: toEnd.slice(0, 10) }, nm)
-      : await ozProfitProduct(ozDb, taxMode, { from, to }, pid);
+    // Факт строки = Σ по её артикулам площадки (у строки по модели их может быть несколько).
+    let qtyFact = 0, adSum = 0;
+    const f = { revenue: 0, profit: 0, cogs: 0 };
+    for (const sku of skus) {
+      qtyFact += platform === "WB" ? (wbSoldMap[sku] || 0) : (ozSold[sku] || 0);
+      adSum += platform === "WB" ? (wbAd[sku] || 0) : (ozAd[sku] || 0);
+      const fs = platform === "WB"
+        ? await wbProfitProduct(wbDb, taxMode, { from, to: toEnd.slice(0, 10) }, sku)
+        : await ozProfitProduct(ozDb, taxMode, { from, to }, sku);
+      f.revenue += Number(fs.revenue) || 0;
+      f.profit += Number(fs.profit) || 0;
+      f.cogs += Number(fs.cogs) || 0;
+    }
+    f.profit = round2(f.profit);
+    const adSp = round2(adSum);
     const revenueFact = round2(f.revenue) || 0;
     if (!qtyFact && !revenueFact) { items.push(item); continue; } // нулевой факт — % выполнения бессмысленен.
 
@@ -248,8 +276,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     items.push(item);
   }
 
-  // Артикулы из «Справочника артикулов» — единственный источник для формы «+ Добавить SKU».
-  const directory = await loadPlanDirectory(platform);
+  // directory (модели справочника) — единственный источник для формы «+ Добавить SKU» (загружен выше).
   // Месяц заведён кнопкой «Создать план на месяц» или в нём уже есть строки (любой площадки).
   // monthRows — строк плана месяца на всех площадках (для подтверждения «Удалить план месяца»).
   const [mc] = await tenantQuery(

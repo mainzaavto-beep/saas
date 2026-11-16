@@ -3,7 +3,7 @@
 import { NextResponse } from "next/server";
 import { tenantQuery } from "@/lib/db.js";
 import { withCabinet } from "@/lib/withCabinet.js";
-import { planInDirectorySql, checkPlanSku } from "@/lib/salesPlanDirectory.js";
+import { planInDirectorySql, checkPlanSku, checkPlanArticle } from "@/lib/salesPlanDirectory.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,7 +22,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   if (platform) { conds.push("platform = $" + (params.length + 1)); params.push(platform); }
 
   const rows = await tenantQuery(
-    `SELECT id, period, platform, nm_id, product_id, sku_label, category,
+    `SELECT id, period, platform, nm_id, product_id, article_id, sku_label, category,
             qty_plan, revenue_plan, drr_plan, margin_plan_pct, buyout_rate_plan,
             price_no_spp, cost_plan, launch_date, is_new_sku, status, approved,
             note, created_at, updated_at
@@ -69,6 +69,7 @@ export const POST = withCabinet(async (req, { cabinet, session }) => {
   if (!/^\d{4}-\d{2}$/.test(body.period)) return NextResponse.json({ error: "period must be YYYY-MM" }, { status: 400 });
   if (!["WB", "OZON", "YA"].includes(body.platform)) return NextResponse.json({ error: "platform must be WB|OZON|YA" }, { status: 400 });
 
+  const articleId = body.article_id != null && body.article_id !== "" ? Number(body.article_id) : null;
   const nmId = body.nm_id != null && body.nm_id !== "" ? Number(body.nm_id) : null;
   const productId = body.product_id != null && body.product_id !== "" ? Number(body.product_id) : null;
   const skuLabel = String(body.sku_label);
@@ -91,23 +92,24 @@ export const POST = withCabinet(async (req, { cabinet, session }) => {
   const approved = body.approved ? 1 : 0;
   const note = body.note ?? null;
 
-  const vals = [body.period, body.platform, nmId, productId, skuLabel, category,
+  // У строки по модели артикулы площадки пустые — факт идёт по привязкам модели при чтении.
+  const vals = [body.period, body.platform, articleId != null ? null : nmId, articleId != null ? null : productId, skuLabel, category,
     qtyPlan, revenuePlan, drrPlan, marginPlanPct, buyoutRatePlan, priceNoSpp, costPlan,
-    launchDate, isNewSku, status, approved, note];
+    launchDate, isNewSku, status, approved, note, articleId];
 
   if (body.id) {
-    // Правка строки: артикул (nm_id строки, product_id — из тела, его UPDATE перезаписывает)
-    // обязан быть в справочнике — иначе скрытую строку можно было бы «оживить» правкой.
-    const [cur] = await tenantQuery(`SELECT platform, nm_id, product_id FROM tenant.sales_plan WHERE id=$1`, [Number(body.id)]);
-    if (!cur) return NextResponse.json({ error: "строка плана не найдена" }, { status: 404 });
-    const errU = await checkPlanSku(cur.platform, cur.nm_id == null ? null : Number(cur.nm_id), productId);
-    if (errU) return NextResponse.json({ error: errU }, { status: 400 });
+    // Правка строки: только видимой (модель жива либо артикул площадки привязан) — иначе скрытую
+    // строку можно было бы «оживить» правкой. Модель и артикулы площадки правкой не меняются
+    // (product_id старых строк Ozon — только заполнить пустой, как раньше).
+    const [cur] = await tenantQuery(
+      `SELECT id FROM tenant.sales_plan WHERE id=$1 AND ${planInDirectorySql()}`, [Number(body.id)]);
+    if (!cur) return NextResponse.json({ error: "строка плана не найдена или её товара нет в «Справочнике артикулов»" }, { status: 404 });
     await tenantQuery(
       `UPDATE tenant.sales_plan SET
         sku_label=$1, category=$2, qty_plan=$3, revenue_plan=$4, drr_plan=$5,
         margin_plan_pct=$6, buyout_rate_plan=$7, price_no_spp=$8, cost_plan=$9,
         launch_date=$10, is_new_sku=$11, status=$12, approved=$13,
-        note=$14, product_id=$15, updated_at=now()
+        note=$14, product_id=COALESCE(product_id, $15), updated_at=now()
        WHERE id=$16`,
       [skuLabel, category, qtyPlan, revenuePlan, drrPlan, marginPlanPct, buyoutRatePlan,
        priceNoSpp, costPlan, launchDate, isNewSku, status, approved, note, productId, Number(body.id)]
@@ -115,13 +117,19 @@ export const POST = withCabinet(async (req, { cabinet, session }) => {
     return NextResponse.json({ ok: true, id: body.id });
   }
 
-  // Жёсткое правило (решение владельца 16.11.2026): новая строка — только артикул из справочника.
-  const err = await checkPlanSku(body.platform, nmId, productId);
+  // Правило (решение владельца 16.11.2026): новая строка — только товар из справочника.
+  // Основной путь — внутренний артикул (модель, article_id): карточки на площадке может ещё не быть.
+  // Старый путь — артикул площадки, привязанный в справочнике (nm_id/product_id).
+  const err = articleId != null
+    ? await checkPlanArticle(articleId)
+    : await checkPlanSku(body.platform, nmId, productId);
   if (err) return NextResponse.json({ error: err }, { status: 400 });
 
   // Check existing for upsert
   let existing = null;
-  if (nmId != null) {
+  if (articleId != null) {
+    existing = await tenantQuery(`SELECT id FROM tenant.sales_plan WHERE period=$1 AND platform=$2 AND article_id=$3 AND status='active'`, [body.period, body.platform, articleId]);
+  } else if (nmId != null) {
     existing = await tenantQuery(`SELECT id FROM tenant.sales_plan WHERE period=$1 AND platform=$2 AND nm_id=$3 AND status='active'`, [body.period, body.platform, nmId]);
   } else if (productId != null) {
     existing = await tenantQuery(`SELECT id FROM tenant.sales_plan WHERE period=$1 AND platform=$2 AND product_id=$3 AND status='active'`, [body.period, body.platform, productId]);
@@ -145,9 +153,9 @@ export const POST = withCabinet(async (req, { cabinet, session }) => {
   const rows = await tenantQuery(
     `INSERT INTO tenant.sales_plan (cabinet_id, period, platform, nm_id, product_id, sku_label, category,
        qty_plan, revenue_plan, drr_plan, margin_plan_pct, buyout_rate_plan, price_no_spp, cost_plan,
-       launch_date, is_new_sku, status, approved, note, created_at, updated_at)
+       launch_date, is_new_sku, status, approved, note, article_id, created_at, updated_at)
      VALUES (current_setting('app.cabinet_id')::bigint,
-       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18, now(), now())
+       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19, now(), now())
      RETURNING id`,
     vals
   );

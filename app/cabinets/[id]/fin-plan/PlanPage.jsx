@@ -87,15 +87,15 @@ async function createPlanRow(cabinetId, { period, platform, d, qty, price, cost 
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       period, platform,
-      sku_label: d.name,
+      sku_label: d.code && d.name && d.name !== d.code ? `${d.code} ${d.name}` : (d.name || d.code),
       qty_plan: Number(qty) || 0,
       // Цена без СПП (правка 2026-06-26). Сервер считает revenue_plan = qty × price.
       price_no_spp: Number.isFinite(priceVal) ? priceVal : 0,
       // Планируемая себестоимость (правка 2026-06-26); null если не введена.
       cost_plan: cost !== "" && Number.isFinite(costVal) ? costVal : null,
       is_new_sku: 0,
-      nm_id: platform === "OZON" ? null : d.sku,
-      product_id: platform === "OZON" ? d.sku : null,
+      // Строка ставится на внутренний артикул (модель справочника); факт — по её карточкам WB/Ozon.
+      article_id: d.article_id,
     }),
   });
   if (r.ok) return null;
@@ -103,7 +103,12 @@ async function createPlanRow(cabinetId, { period, platform, d, qty, price, cost 
   return e.error || String(r.status);
 }
 
-const skuOptionLabel = (d) => `${d.code}${d.variant ? ` · ${d.variant}` : ""} — ${d.name !== d.code ? `${d.name} · ` : ""}${d.sku}`;
+const skuOptionLabel = (d, platform) => {
+  const name = d.name && d.name !== d.code ? ` — ${d.name}` : "";
+  const mp = platform === "OZON" ? "Ozon" : platform === "WB" ? "WB" : null;
+  const cards = !mp ? "" : d.skus.length ? ` · ${mp}: ${d.skus.map((x) => x.sku).join(", ")}` : ` · нет карточки ${mp}`;
+  return `${d.code}${name}${cards}`;
+};
 const dirLinkFor = (cabinetId) => <a href={`/cabinets/${cabinetId}/supplier-articles`} style={{ color: C.accent }}>«Справочнике артикулов»</a>;
 
 // Загрузка план-факта месяца (строки плана + справочник для формы).
@@ -383,9 +388,10 @@ function MonthPlan({ cabinetId, data, setData, platform, period, savingKey, setS
                         {it.is_new && "🆕 "}{it.name || it.sku_label}
                       </div>
                       <div style={{ fontSize: 11, color: C.faint }}>
-                        {it.platform === "OZON"
-                          ? (it.product_id ? `pid ${it.product_id}` : "—")
-                          : (it.nm_id ? `nm ${it.nm_id}` : "—")}
+                        {it.article_code ? `${it.article_code} · ` : ""}
+                        {it.skus?.length
+                          ? `${it.platform === "OZON" ? "pid" : "nm"} ${it.skus.join(", ")}`
+                          : (it.article_id ? "нет карточки" : "—")}
                         {it.category ? ` · ${it.category}` : ""}
                       </div>
                     </div>
@@ -454,34 +460,32 @@ function MonthPlan({ cabinetId, data, setData, platform, period, savingKey, setS
   );
 }
 
-// Форма добавления SKU. Жёсткое правило (решение владельца 16.11.2026): в план — только артикулы,
-// привязанные в «Справочнике артикулов» (/supplier-articles); ручного ввода id нет, сервер
-// проверяет то же самое (lib/salesPlanDirectory.js).
+// Форма добавления SKU. Правило (решение владельца 16.11.2026): в план — только товары из
+// «Справочника артикулов» (/supplier-articles). Ставится ВНУТРЕННИЙ АРТИКУЛ (модель): план строится
+// на будущее, карточки WB/Ozon может ещё не быть — факт появится, когда её привяжут в справочнике.
+// Сервер проверяет то же самое (lib/salesPlanDirectory.js).
 function NewPlanForm({ cabinetId, directory, planned, period, platform, onCreated }) {
   const [open, setOpen] = useState(false);
-  const [sku, setSku] = useState("");
+  const [aid, setAid] = useState("");
   const [qty, setQty] = useState("");
   const [price, setPrice] = useState(""); // цена без СПП (₽/шт); Сумма ₽ = qty × price
   const [cost, setCost] = useState("");   // планируемая себестоимость (₽/шт); для ROI
 
-  // Уже стоящие в плане месяца артикулы — не предлагаем второй раз.
-  const taken = new Set((planned || []).map((it) => Number(platform === "OZON" ? it.product_id : it.nm_id)));
-  const options = directory.filter((d) => !taken.has(d.sku));
+  // Уже стоящие в плане месяца модели (и модели, чья карточка стоит старой строкой) — не предлагаем.
+  const takenArt = new Set((planned || []).filter((it) => it.article_id != null).map((it) => it.article_id));
+  const takenSku = new Set((planned || []).filter((it) => it.article_id == null).flatMap((it) => it.skus || []));
+  const options = directory.filter((d) => !takenArt.has(d.article_id) && !d.skus.some((x) => takenSku.has(x.sku)));
   const dirLink = dirLinkFor(cabinetId);
 
   const submit = async () => {
-    const d = directory.find((x) => String(x.sku) === sku);
+    const d = directory.find((x) => String(x.article_id) === aid);
     if (!d) { alert("Выберите товар из справочника"); return; }
     const err = await createPlanRow(cabinetId, { period, platform, d, qty, price, cost });
     if (err) { alert("Ошибка: " + err); return; }
-    setOpen(false); setSku(""); setQty(""); setPrice(""); setCost("");
+    setOpen(false); setAid(""); setQty(""); setPrice(""); setCost("");
     onCreated();
   };
 
-  const note = { marginTop: 14, fontSize: 13, color: C.muted };
-  if (platform === "YA") {
-    return <div style={note}>В план ставятся только товары из {dirLink}; для Яндекса привязок там нет.</div>;
-  }
   if (!open) {
     return (
       <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", marginTop: 14 }}>
@@ -489,10 +493,10 @@ function NewPlanForm({ cabinetId, directory, planned, period, platform, onCreate
           style={{ ...resetBtnStyle, opacity: options.length ? 1 : 0.5, cursor: options.length ? "pointer" : "default" }}>+ Добавить SKU</button>
         <span style={{ fontSize: 13, color: C.muted }}>
           {directory.length === 0
-            ? <>В план ставятся только товары из {dirLink} — там пока нет привязанных артикулов {platform === "OZON" ? "Ozon" : "WB"}.</>
+            ? <>В план ставятся внутренние артикулы из {dirLink} — там пока пусто.</>
             : options.length === 0
               ? <>Все товары из {dirLink} уже в плане месяца.</>
-              : <>Только товары из {dirLink}.</>}
+              : <>Внутренние артикулы из {dirLink}; карточку WB/Ozon можно привязать позже — факт подтянется сам.</>}
         </span>
       </div>
     );
@@ -501,11 +505,11 @@ function NewPlanForm({ cabinetId, directory, planned, period, platform, onCreate
     <div style={{ marginTop: 14, padding: 14, border: `1px solid ${C.line}`, borderRadius: 10, background: C.surface }}>
       <div style={{ fontWeight: 700, marginBottom: 10 }}>Новый SKU в план {period} / {platform}</div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-        <Field label="Товар из справочника">
-          <select value={sku} onChange={(e) => setSku(e.target.value)} style={{ ...inputStyle, minWidth: 280 }}>
+        <Field label="Внутренний артикул">
+          <select value={aid} onChange={(e) => setAid(e.target.value)} style={{ ...inputStyle, minWidth: 280 }}>
             <option value="">— выберите —</option>
             {options.map((d) => (
-              <option key={d.sku} value={String(d.sku)}>{skuOptionLabel(d)}</option>
+              <option key={d.article_id} value={String(d.article_id)}>{skuOptionLabel(d, platform)}</option>
             ))}
           </select>
         </Field>
@@ -567,12 +571,13 @@ function QuarterView({ cabinetId, quarter, platform }) {
   const profitFulfill = total.plan.profitRub > 0 ? (total.fact.profitRub / total.plan.profitRub) * 100 : null;
   const revFulfill = total.plan.rev > 0 ? (total.fact.rev / total.plan.rev) * 100 : null;
 
-  // Товары квартала: ключ — артикул площадки (иначе имя).
-  const skuKey = (it) => String((platform === "OZON" ? it.product_id : it.nm_id) ?? it.sku_label);
+  // Товары квартала: ключ — внутренний артикул, иначе артикул площадки, иначе имя.
+  const skuKey = (it) => it.article_id != null ? `a:${it.article_id}`
+    : String((platform === "OZON" ? it.product_id : it.nm_id) ?? it.sku_label);
   const skus = new Map();
   for (const mm of months) for (const it of byMonth[mm]) {
     const k = skuKey(it);
-    if (!skus.has(k)) skus.set(k, { key: k, label: it.sku_label, im: it.im_url, sku: platform === "OZON" ? it.product_id : it.nm_id, byMonth: {} });
+    if (!skus.has(k)) skus.set(k, { key: k, label: it.name || it.sku_label, im: it.im_url, sku: it.article_code || (it.skus || []).join(", ") || null, byMonth: {} });
     skus.get(k).byMonth[mm] = [...(skus.get(k).byMonth[mm] || []), it];
   }
   const skuRows = [...skus.values()].map((r) => ({ ...r, total: aggPlanFact(months.flatMap((mm) => r.byMonth[mm] || [])) }))

@@ -1,6 +1,6 @@
 import { DatabaseSync } from "@/lib/db.js";
 import { withCabinet } from "@/lib/withCabinet.js";
-import { planInDirectorySql } from "@/lib/salesPlanDirectory.js";
+import { planInDirectorySql, loadArticleSkus, planRowSkus } from "@/lib/salesPlanDirectory.js";
 import { NextResponse } from "next/server";
 import { wbProfitProductBatch } from "@/lib/wbMetrics.js";
 import { ozProfitProductBatch } from "@/lib/ozonMetrics.js";
@@ -223,7 +223,7 @@ async function proportionalPlan(from, to, platform) {
   const months = monthsInRange(from, to);
   if (months.length === 0) return out;
   const rows = await tenantQuery(
-    `SELECT period, nm_id, product_id, sku_label,
+    `SELECT period, nm_id, product_id, article_id, sku_label,
             qty_plan, revenue_plan, drr_plan, margin_plan_pct
      FROM tenant.sales_plan
      WHERE status = 'active' AND LOWER(platform) = $1
@@ -231,6 +231,10 @@ async function proportionalPlan(from, to, platform) {
        AND ${planInDirectorySql()}`,
     [platform, months]
   );
+  // Строка по внутреннему артикулу (миграция 083) — план делится поровну между карточками модели
+  // на площадке; модель без карточки в РНП не попадает (факта по ней нет).
+  const PL = String(platform).toUpperCase();
+  const articleSkus = rows.some((r) => r.article_id != null) ? await loadArticleSkus(PL) : new Map();
   for (const r of rows) {
     const m = r.period; // YYYY-MM
     const [yy, mm] = m.split("-").map(Number);
@@ -241,16 +245,24 @@ async function proportionalPlan(from, to, platform) {
     const inter = overlapDays(Math.max(from, mFrom), Math.min(to, mTo));
     if (inter <= 0) continue;
     const share = inter / dim;
-    const key = r.nm_id || r.product_id || r.sku_label;
-    if (key == null) continue;
-    const k = Number(key);
-    if (!out[k]) out[k] = { qty: 0, revenue: 0, drr: 0, margin: 0 };
-    out[k].qty += (r.qty_plan || 0) * share;
-    out[k].revenue += (Number(r.revenue_plan) || 0) * share;
-    // drr/margin — доли (в sales_plan хранятся как дроби, см. plan/route.js _toFraction).
-    // Берём последнюю ненулевую (взвешивать по выручке избыточно для оперативной сводки).
-    if (Number(r.drr_plan) > 0) out[k].drr = Number(r.drr_plan);
-    if (Number(r.margin_plan_pct) > 0) out[k].margin = Number(r.margin_plan_pct);
+    let keys;
+    if (r.article_id != null && r.nm_id == null && r.product_id == null) {
+      keys = planRowSkus(r, PL, articleSkus);
+    } else {
+      const key = r.nm_id || r.product_id || r.sku_label;
+      keys = key == null ? [] : [Number(key)];
+    }
+    if (!keys.length) continue;
+    const part = share / keys.length;
+    for (const k of keys) {
+      if (!out[k]) out[k] = { qty: 0, revenue: 0, drr: 0, margin: 0 };
+      out[k].qty += (r.qty_plan || 0) * part;
+      out[k].revenue += (Number(r.revenue_plan) || 0) * part;
+      // drr/margin — доли (в sales_plan хранятся как дроби, см. plan/route.js _toFraction).
+      // Берём последнюю ненулевую (взвешивать по выручке избыточно для оперативной сводки).
+      if (Number(r.drr_plan) > 0) out[k].drr = Number(r.drr_plan);
+      if (Number(r.margin_plan_pct) > 0) out[k].margin = Number(r.margin_plan_pct);
+    }
   }
   return out;
 }
