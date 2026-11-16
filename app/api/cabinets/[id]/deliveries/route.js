@@ -86,6 +86,8 @@ const LINE_COLS = `id, purchase_id, platform, nm_id, product_id, label, qty_acce
 export const POST = withCabinet(async (req, { cabinet, session }) => {
   const b = await req.json();
   const action = b?.action;
+  // Привязка карточки меняет сопоставление позиции заказа с моделью — как и прочие поля позиции, только владелец (16.11.2026).
+  if (action === "ship_link_line" && cabinet.role !== "owner") return bad("карточку позиции заказа привязывают владельцы", 403);
 
   if (action === "ship_accept_line" || action === "ship_link_line" || action === "ship_done" || action === "ship_undone") {
     // Порядок блокировок как в /purchase-orders (заказ → строки): сперва узнаём order_id

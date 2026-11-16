@@ -12,6 +12,7 @@ import { loadDirectory, carryOverLabelData } from "@/lib/purchaseItemsData.js";
 import { normLabel, directoryUsage, directoryConflict, validateArticleInput, validateAliasInput, validateLinkInput } from "@/lib/purchaseItems.js";
 import { validatePhotoInput } from "@/lib/productionPlan.js";
 import { ensureSupplierId } from "@/lib/suppliersData.js";
+import { staffConflict } from "@/lib/supplierPrivacy.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -63,7 +64,8 @@ export const POST = withCabinet(async (req, { cabinet }) => {
       if (!va.ok) return bad(va.error);
       alias = va.value;
     }
-    const conflict = directoryConflict(directory, { code: v.value.code, aliasCode: alias?.code }, null);
+    const conflict = cabinet.role !== "owner" ? staffConflict(directory, { code: v.value.code, name: v.value.name }, null)
+      : directoryConflict(directory, { code: v.value.code, aliasCode: alias?.code }, null);
     if (conflict) return bad(conflict);
     const r = await tenantQuery(
       `INSERT INTO tenant.supplier_articles (cabinet_id, code, name, note)
@@ -101,7 +103,8 @@ export const POST = withCabinet(async (req, { cabinet }) => {
   if (action === "update") {
     const v = validateArticleInput({ ...cur, ...b });
     if (!v.ok) return bad(v.error);
-    const conflict = directoryConflict(directory, { code: v.value.code }, id);
+    const conflict = cabinet.role !== "owner" ? staffConflict(directory, { code: v.value.code, name: v.value.name }, id)
+      : directoryConflict(directory, { code: v.value.code }, id);
     if (conflict) return bad(conflict);
     await tenantQuery(
       `UPDATE tenant.supplier_articles SET code = $2, name = $3, note = $4, updated_at = now() WHERE id = $1`,

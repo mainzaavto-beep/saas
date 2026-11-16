@@ -83,7 +83,7 @@ export default function ShipmentReceiptPanel({ cabinetId, item, role, onChanged 
                   )}
                 </td>
                 <td style={{ padding: "4px 8px" }}>
-                  {!done && !l.platform && <button style={btn} onClick={() => { setLinking(l.id); setSearch(""); }}>Привязать артикул</button>}
+                  {!done && !l.platform && role === "owner" && <button style={btn} onClick={() => { setLinking(l.id); setSearch(""); }}>Привязать артикул</button>}
                 </td>
               </tr>
             );
