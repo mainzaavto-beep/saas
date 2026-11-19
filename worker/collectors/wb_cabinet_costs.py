@@ -43,7 +43,10 @@ WITH classified AS (
   SELECT
     substr(rr_dt,1,10) AS dt,
     CASE
-      WHEN supplier_oper_name = 'Хранение' THEN 'storage'
+      -- «Коррекция хранения» (storage_fee, < 0 = вернули) и «Обработка товара» (acceptance —
+      -- платная приёмка) до 19.11.2026 не собирались: сторож scripts/check-wb-report-coverage.mjs.
+      WHEN supplier_oper_name IN ('Хранение', 'Коррекция хранения') THEN 'storage'
+      WHEN supplier_oper_name = 'Обработка товара' THEN 'supply'
       WHEN supplier_oper_name = 'Штраф'    THEN 'penalty'
       WHEN supplier_oper_name = 'Удержание'
            AND bonus_type_name LIKE '%%Баллы за отзывы%%'                THEN 'reviews'
@@ -76,7 +79,8 @@ WITH classified AS (
         OR supplier_oper_name LIKE 'Сумма баллов%%'                      THEN 'loyalty_fee'
     END AS cost_type,
     CASE
-      WHEN supplier_oper_name = 'Хранение' THEN COALESCE(storage_fee, 0)
+      WHEN supplier_oper_name IN ('Хранение', 'Коррекция хранения') THEN COALESCE(storage_fee, 0)
+      WHEN supplier_oper_name = 'Обработка товара' THEN COALESCE(acceptance, 0)
       WHEN supplier_oper_name = 'Штраф'    THEN COALESCE(penalty, 0)
       WHEN supplier_oper_name = 'Удержание' THEN COALESCE(deduction, 0)
       WHEN supplier_oper_name LIKE 'Возмещение издержек по пере%%' THEN COALESCE(rebill_logistic_cost, 0)
@@ -95,7 +99,7 @@ WITH classified AS (
   WHERE rr_dt IS NOT NULL
     AND substr(rr_dt,1,10) BETWEEN %s AND %s
     AND (
-         supplier_oper_name IN ('Хранение','Штраф','Удержание')
+         supplier_oper_name IN ('Хранение','Коррекция хранения','Обработка товара','Штраф','Удержание')
       OR supplier_oper_name LIKE 'Возмещение издержек по пере%%'
       OR supplier_oper_name LIKE 'Возмещение за выдачу%%'
       OR supplier_oper_name LIKE '%%лояльност%%'

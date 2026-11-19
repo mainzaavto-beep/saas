@@ -64,7 +64,11 @@ def _aggregate_sql(start, end):
                  THEN COALESCE(f.retail_amount,0) ELSE 0 END) AS cost_value_retail,
         SUM(CASE WHEN f.supplier_oper_name IN ('Продажа','Возврат')
                  THEN COALESCE(f.retail_price_withdisc_rub,0) ELSE 0 END) AS cost_value_withdisc,
-        SUM(CASE WHEN f.supplier_oper_name IN ('Продажа','Возврат')
+        -- «Коррекция продаж» (с 09.2026): WB задним числом снижает комиссию по уже
+        -- проданному заказу и доплачивает разницу в ppvz_for_pay той же srid
+        -- (retail=0, кол-во в строке 1 — в qty НЕ берём). Без неё доплата шла
+        -- в прогноз выплат, но не в прибыль (сентябрь: 2 строки, 203,85 ₽).
+        SUM(CASE WHEN f.supplier_oper_name IN ('Продажа','Возврат','Коррекция продаж')
                  THEN COALESCE(f.ppvz_for_pay,0) ELSE 0 END) AS cost_value_pay,
         SUM(CASE WHEN f.supplier_oper_name IN ('Продажа','Возврат')
                  THEN ABS(COALESCE(f.ppvz_sales_commission,0)) ELSE 0 END) AS commission,
@@ -72,8 +76,12 @@ def _aggregate_sql(start, end):
                  THEN COALESCE(f.acquiring_fee,0) ELSE 0 END) AS acquiring,
         -- С 01.09.2026 WB называет операцию «Доставка» (раньше «Логистика»);
         -- без второго имени логистика сентября считалась нулём (найдено 29.09).
-        SUM(CASE WHEN f.supplier_oper_name IN ('Логистика', 'Доставка')
+        -- «Коррекция логистики»/«Коррекция стоимости доставки» — поправки WB к логистике
+        -- того же srid (delivery_rub, < 0 = вернули продавцу); фикс 19.11.2026.
+        SUM(CASE WHEN f.supplier_oper_name IN ('Логистика', 'Доставка',
+                                               'Коррекция логистики', 'Коррекция стоимости доставки')
                  THEN COALESCE(f.delivery_rub,0) ELSE 0 END) AS logistics,
+        MAX(substr(f.rr_dt,1,10)) AS last_rr_dt,
         SUM(CASE WHEN f.supplier_oper_name = 'Компенсация скидки по программе лояльности'
                        OR f.bonus_type_name LIKE '%%ояльност%%'
                  THEN COALESCE(f.ppvz_vw,0) + COALESCE(f.additional_payment,0) ELSE 0 END) AS loyalty,
@@ -83,9 +91,23 @@ def _aggregate_sql(start, end):
       JOIN period_srid p ON p.srid = f.srid
       GROUP BY f.srid
     )
-    SELECT o.srid, o.nm_id, o.sa_name, o.is_return, o.return_dt,
+    -- is_return = 2 (фикс 19.11.2026): заказ БЕЗ продажи и возврата, но с логистикой —
+    -- невыкуп («К клиенту/От клиента при отмене»), возврат товара продавцу. Раньше
+    -- такой srid отсекался (qty=0, retail=0) и его логистика не попадала в прибыль
+    -- (каб. #1 ≈ 429 тыс ₽ за май–ноябрь 2026). Строка несёт только логистику:
+    -- выручка/себестоимость 0, profit = −logistics, дата = последний rr_dt (в
+    -- return_dt — канон датирует по COALESCE(sale_dt, return_dt)). Значение 2, а не 1:
+    -- счётчики «продано» (is_return=0) и «возвраты» (is_return=1) штук не меняются.
+    -- Придёт продажа/возврат — пересборка по srid перепишет строку обычной.
+    SELECT o.srid, o.nm_id, o.sa_name,
+           CASE WHEN o.is_return = 1 THEN 1
+                WHEN o.qty = 0 AND o.cost_value_retail = 0 THEN 2
+                ELSE 0 END AS is_return,
+           CASE WHEN o.is_return = 0 AND o.qty = 0 AND o.cost_value_retail = 0
+                THEN o.last_rr_dt ELSE o.return_dt END AS return_dt,
            o.order_dt, o.sale_dt,
-           COALESCE(ord.total_price, o.cost_value_retail) AS cost_value_total,
+           CASE WHEN o.is_return = 0 AND o.qty = 0 AND o.cost_value_retail = 0 THEN 0
+                ELSE COALESCE(ord.total_price, o.cost_value_retail) END AS cost_value_total,
            CASE WHEN o.is_return = 1 THEN 0 ELSE o.cost_value_retail END AS cost_value_retail,
            CASE WHEN o.is_return = 1 THEN 0 ELSE o.cost_value_withdisc END AS cost_value_withdisc,
            CASE WHEN o.is_return = 1 THEN 0 ELSE o.cost_value_pay END AS cost_value_pay,
@@ -94,7 +116,8 @@ def _aggregate_sql(start, end):
            -- "profit"): себестоимость возврата НЕ списывается — cost=0
            -- ЯВНО (не NULL) на is_return=1, тем же приёмом, что уже
            -- применён к cost_value_retail/cost_value_pay строкой выше.
-           CASE WHEN o.is_return = 1 THEN 0 ELSE co.cost END AS cost,
+           CASE WHEN o.is_return = 1 OR (o.qty = 0 AND o.cost_value_retail = 0) THEN 0
+                ELSE co.cost END AS cost,
            o.qty
     FROM ops o
     LEFT JOIN tenant.wb_orders ord ON ord.cabinet_id = current_setting('app.cabinet_id')::bigint
@@ -106,7 +129,7 @@ def _aggregate_sql(start, end):
         AND effective_from <= COALESCE(substr(o.sale_dt,1,10)::date, substr(o.order_dt,1,10)::date, current_date)
       ORDER BY effective_from DESC LIMIT 1
     ) co ON true
-    WHERE o.qty > 0 OR o.cost_value_retail > 0"""
+    WHERE o.qty > 0 OR o.cost_value_retail > 0 OR o.logistics <> 0"""
     rows = db_pg.query(cid_sql, (start, end))
     # Считаем profit/profit_alt/self_buyout на стороне Python (как боевой).
     for r in rows:
