@@ -65,6 +65,15 @@ WITH classified AS (
       -- (раньше «…по перевозке/по складским операциям с товаром») — ловим оба имени.
       WHEN supplier_oper_name LIKE 'Возмещение издержек по пере%%'        THEN 'transport_compensation'
       WHEN supplier_oper_name LIKE 'Возмещение за выдачу%%'              THEN 'pvz_compensation'
+      -- «Добровольная компенсация при возврате» (srid вида defect:…): WB платит продавцу в
+      -- «к перечислению», но это не продажа товара — wb_order_costs (только Продажа/Возврат) её не
+      -- видит, прибыль её теряла (каб. #1 июнь–октябрь 2026: 7 строк, 11 821,50 ₽). Доход → payout_other.
+      WHEN supplier_oper_name = 'Добровольная компенсация при возврате'  THEN 'payout_other'
+      -- Программа лояльности (миграция 086): деньги — в cashback_* (forPay = 0).
+      WHEN supplier_oper_name LIKE '%%омпенсаци%% скидки по программе лояльности' THEN 'loyalty_compensation'
+      WHEN supplier_oper_name LIKE 'Сумма баллов%%Баллы за отзывы%%'     THEN 'reviews'
+      WHEN supplier_oper_name LIKE 'Стоимость участия в программе лояльности%%'
+        OR supplier_oper_name LIKE 'Сумма баллов%%'                      THEN 'loyalty_fee'
     END AS cost_type,
     CASE
       WHEN supplier_oper_name = 'Хранение' THEN COALESCE(storage_fee, 0)
@@ -72,6 +81,15 @@ WITH classified AS (
       WHEN supplier_oper_name = 'Удержание' THEN COALESCE(deduction, 0)
       WHEN supplier_oper_name LIKE 'Возмещение издержек по пере%%' THEN COALESCE(rebill_logistic_cost, 0)
       WHEN supplier_oper_name LIKE 'Возмещение за выдачу%%'       THEN COALESCE(ppvz_vw, 0)
+      WHEN supplier_oper_name = 'Добровольная компенсация при возврате'
+        THEN CASE WHEN doc_type_name = 'Возврат' THEN 1 ELSE -1 END * COALESCE(ppvz_for_pay, 0)
+      -- Знак — нативный для этой таблицы: расход > 0, доход < 0. Единая формула по всем трём полям,
+      -- чтобы строка с суммой не в «своём» поле не потерялась.
+      WHEN supplier_oper_name LIKE '%%лояльност%%' OR supplier_oper_name LIKE 'Сумма баллов%%'
+        -- Строки с doc_type_name='Возврат' WB отдаёт с тем же (положительным) знаком, что и продажу —
+        -- как ppvz_for_pay возвратов: компенсация 194 ₽ пришла 10.07 продажей и 14.07 возвратом по одному srid.
+        THEN CASE WHEN doc_type_name = 'Возврат' THEN -1 ELSE 1 END
+             * (COALESCE(cashback_amount, 0) + COALESCE(cashback_commission_change, 0) - COALESCE(cashback_discount, 0))
     END AS amount
   FROM tenant.wb_finance_report
   WHERE rr_dt IS NOT NULL
@@ -80,6 +98,9 @@ WITH classified AS (
          supplier_oper_name IN ('Хранение','Штраф','Удержание')
       OR supplier_oper_name LIKE 'Возмещение издержек по пере%%'
       OR supplier_oper_name LIKE 'Возмещение за выдачу%%'
+      OR supplier_oper_name LIKE '%%лояльност%%'
+      OR supplier_oper_name LIKE 'Сумма баллов%%'
+      OR supplier_oper_name = 'Добровольная компенсация при возврате'
     )
 )
 SELECT dt, cost_type, SUM(amount) AS amount

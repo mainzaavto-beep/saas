@@ -48,12 +48,18 @@ FIELD_MAP = {
     # товара» (> 0 = удержание с продавца) и НДС с вознаграждения WB. Без rebillLogisticCost статья
     # считалась доходом по отрицательному vw (сверка с недельными отчётами WB за октябрь 2026).
     "rebillLogisticCost": "rebill_logistic_cost", "vwNds": "ppvz_vw_nds",
+    # Миграция 086 (19.11.2026): деньги программы лояльности — только в этих полях (forPay = 0):
+    # cashbackDiscount — компенсация скидки (+ продавцу), cashbackCommissionChange — стоимость участия,
+    # cashbackAmount — баллы, удержанные за отзывы (> 0 удержание, < 0 сторно).
+    "cashbackDiscount": "cashback_discount", "cashbackAmount": "cashback_amount",
+    "cashbackCommissionChange": "cashback_commission_change",
 }
 # Денежные поля новый метод отдаёт строками ("1646.47") — приводим к числу.
 MONEY_COLS = {"retail_price", "retail_amount", "retail_price_withdisc_rub", "ppvz_for_pay",
               "delivery_rub", "storage_fee", "penalty", "additional_payment", "deduction",
               "acceptance", "acquiring_fee", "ppvz_sales_commission", "ppvz_vw",
-              "rebill_logistic_cost", "ppvz_vw_nds"}
+              "rebill_logistic_cost", "ppvz_vw_nds",
+              "cashback_discount", "cashback_amount", "cashback_commission_change"}
 
 # Окна, пропущенные из-за 429 после 5 попыток. >0 → exit 3 (partial) —
 # контракт exit-кодов оркестратора (orchestrator.py, _run_one).
