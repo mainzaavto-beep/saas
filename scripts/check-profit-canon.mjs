@@ -906,9 +906,10 @@ async function runWbChecks() {
   // рекламы удержанием WB (cost_type='promotion', «WB Продвижение») — та же
   // реклама, что уже вычтена по кампаниям (ad_spend), в прибыль НЕ входит.
   // Литерал 'promotion' здесь НАРОЧНО свой, не WB_COST_INFO_ONLY канона —
-  // проверка независимая.
+  // проверка независимая. pvz_compensation (19.11.2026, миграция 085) — вознаграждение пункту
+  // выдачи, которое платит WB; на выплату продавцу не влияет, в прибыль не входит.
   const indCabinetSignedSum = cabinetCostRows
-    .filter((r) => r.cost_type !== 'promotion')
+    .filter((r) => r.cost_type !== 'promotion' && r.cost_type !== 'pvz_compensation')
     .reduce((acc, r) => acc - num(r.s), 0);
   const indPromotionSigned = cabinetCostRows
     .filter((r) => r.cost_type === 'promotion')

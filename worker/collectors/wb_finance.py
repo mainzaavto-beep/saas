@@ -44,11 +44,16 @@ FIELD_MAP = {
     "vw": "ppvz_vw", "returnAmount": "return_amount", "salePercent": "sale_percent",
     "commissionPercent": "commission_percent", "srid": "srid",
     "orderDt": "order_dt", "saleDt": "sale_dt",
+    # Миграция 085 (19.11.2026): расход «Возмещение издержек по перемещению и операционной обработке
+    # товара» (> 0 = удержание с продавца) и НДС с вознаграждения WB. Без rebillLogisticCost статья
+    # считалась доходом по отрицательному vw (сверка с недельными отчётами WB за октябрь 2026).
+    "rebillLogisticCost": "rebill_logistic_cost", "vwNds": "ppvz_vw_nds",
 }
 # Денежные поля новый метод отдаёт строками ("1646.47") — приводим к числу.
 MONEY_COLS = {"retail_price", "retail_amount", "retail_price_withdisc_rub", "ppvz_for_pay",
               "delivery_rub", "storage_fee", "penalty", "additional_payment", "deduction",
-              "acceptance", "acquiring_fee", "ppvz_sales_commission", "ppvz_vw"}
+              "acceptance", "acquiring_fee", "ppvz_sales_commission", "ppvz_vw",
+              "rebill_logistic_cost", "ppvz_vw_nds"}
 
 # Окна, пропущенные из-за 429 после 5 попыток. >0 → exit 3 (partial) —
 # контракт exit-кодов оркестратора (orchestrator.py, _run_one).

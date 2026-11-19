@@ -441,7 +441,8 @@ _FIN_COLS = ["rrd_id", "realizationreport_id", "date_from", "date_to", "rr_dt", 
              "delivery_rub", "storage_fee", "penalty", "additional_payment", "deduction",
              "acceptance", "acquiring_fee", "ppvz_sales_commission", "ppvz_vw", "return_amount",
              "sale_percent", "commission_percent",
-             "srid", "order_dt", "sale_dt"]
+             "srid", "order_dt", "sale_dt",
+             "rebill_logistic_cost", "ppvz_vw_nds"]  # миграция 085
 
 
 def upsert_finance_many(rows):

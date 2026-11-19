@@ -9,8 +9,9 @@ SaaS-сборщик КАБИНЕТНЫХ РАСХОДОВ WB → tenant.wb_cabin
 Гранулярность: по дням (period_from = period_to = дата операции), заявка №28 —
 дневной отчёт доступен на следующий день без недельного лага.
 
-Знаки сумм нативные (SUM без ABS): сторно гасит начисление внутри дня,
-возмещения WB кодирует отрицательными — так P&L сходится по модулю.
+Знаки сумм нативные (SUM без ABS): сторно гасит начисление внутри дня; расходы
+положительные, выплаты продавцу отрицательные. transport_compensation с 19.11.2026 —
+РАСХОД (rebill_logistic_cost > 0), pvz_compensation — справка (см. комментарий к _SQL).
 
 Маппинг cost_type → лейблы см. в app/api/cabinets/[id]/cabinet-costs/route.js (LABELS).
 Период переписывается целиком (delete + insert, db_pg.replace_cabinet_costs_range):
@@ -30,7 +31,13 @@ import db_pg
 #
 # Колонка суммы зависит от oper_name:
 #   Хранение/Штраф/Удержание → storage_fee / penalty / deduction
-#   Возмещения (перевозка/ПВЗ) → ppvz_vw (отрицательное = приток продавцу)
+#   «Возмещение издержек по перемещению/перевозке» → rebill_logistic_cost (> 0 = РАСХОД продавца,
+#     вычитается из «Итого к оплате»). Фикс 19.11.2026, миграция 085: раньше брался ppvz_vw (< 0) и
+#     статья считалась доходом. vw + vwNds этих строк = −rebill — зеркальная проводка WB, не деньги
+#     продавцу (проба finance-api + сверка с недельными отчётами WB за октябрь 2026).
+#   «Возмещение за выдачу и возврат на ПВЗ» → ppvz_vw: это вознаграждение пункту выдачи, которое
+#     платит WB (к перечислению = 0, на выплату продавцу не влияет). Пишется для справки; канон
+#     (lib/wbMetrics.js WB_COST_INFO_ONLY) в прибыль её не берёт.
 _SQL = """\
 WITH classified AS (
   SELECT
@@ -63,7 +70,8 @@ WITH classified AS (
       WHEN supplier_oper_name = 'Хранение' THEN COALESCE(storage_fee, 0)
       WHEN supplier_oper_name = 'Штраф'    THEN COALESCE(penalty, 0)
       WHEN supplier_oper_name = 'Удержание' THEN COALESCE(deduction, 0)
-      WHEN supplier_oper_name LIKE 'Возмещение%%' THEN COALESCE(ppvz_vw, 0)
+      WHEN supplier_oper_name LIKE 'Возмещение издержек по пере%%' THEN COALESCE(rebill_logistic_cost, 0)
+      WHEN supplier_oper_name LIKE 'Возмещение за выдачу%%'       THEN COALESCE(ppvz_vw, 0)
     END AS amount
   FROM tenant.wb_finance_report
   WHERE rr_dt IS NOT NULL

@@ -201,9 +201,10 @@ async function checkWb(cabinetId, taxMode) {
   // Без cost_type='promotion' — оплата рекламы удержанием WB («WB
   // Продвижение») = та же реклама, что уже вычтена по кампаниям (ad_spend);
   // решение владельца 12.10.2026, docs/metrics-contract.md §19. Литерал свой
-  // (не константа канона) — сверка независимая.
+  // (не константа канона) — сверка независимая. pvz_compensation (19.11.2026, миграция 085) —
+  // вознаграждение пункту выдачи, которое платит WB; на выплату продавцу не влияет, в прибыль не входит.
   const { rows: cabinetCostRows } = await roPool.query(
-    `SELECT COALESCE(SUM(amount) FILTER (WHERE cost_type <> 'promotion'),0) AS s,
+    `SELECT COALESCE(SUM(amount) FILTER (WHERE cost_type NOT IN ('promotion','pvz_compensation')),0) AS s,
             COALESCE(SUM(amount) FILTER (WHERE cost_type = 'promotion'),0) AS promo
      FROM tenant.wb_cabinet_costs
      WHERE cabinet_id = $1 AND period_from <= $3::date AND period_to >= $2::date`,
