@@ -9,9 +9,9 @@ import { tenantQuery } from "@/lib/db.js";
 import { loadAllBundles } from "@/lib/purchaseOrdersData.js";
 import { loadDirectory } from "@/lib/purchaseItemsData.js";
 import { buildItems, todayMsk } from "@/lib/purchaseItems.js";
-import { orderEntries, planEntries, validatePlanInput, validatePhotoInput, PLAN_ROWS_MAX } from "@/lib/productionPlan.js";
+import { orderEntries, planEntries, validatePlanInput, validatePhotoInput } from "@/lib/productionPlan.js";
 import {
-  loadPlanItems, loadPlanPhotos, lockPlanItem, insertPlanItem, updatePlanItem, deletePlanItem, setPlanPhoto, clearPlanPhoto,
+  loadPlanItems, loadPlanPhotos, lockPlanItem, createPlanBatch, updatePlanItem, deletePlanItem, setPlanPhoto, clearPlanPhoto,
 } from "@/lib/productionPlanData.js";
 import { loadPrivacy, ensureSupplierId } from "@/lib/suppliersData.js";
 import { buildNovelties, validateRoundInput, canDecide, canDeleteRound } from "@/lib/novelty.js";
@@ -88,20 +88,9 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
 
   // Действия без id партии — до проверки id.
   if (action === "create") {
-    const rows = Array.isArray(b.rows) ? b.rows : [];
-    if (!rows.length) return bad("укажите количество хотя бы по одному размеру");
-    if (rows.length > PLAN_ROWS_MAX) return bad(`не больше ${PLAN_ROWS_MAX} размеров за раз`);
-    const values = [];
-    for (const r of rows) {
-      const v = validatePlanInput({ label: b.label, supplier: b.supplier, note: b.note, prod_dt: b.prod_dt,
-        delivery_dt: b.delivery_dt, variant: r?.variant, qty: r?.qty });
-      if (!v.ok) return bad(v.error);
-      values.push(v.value);
-    }
-    const ids = [];
-    const supplierId = await ensureSupplierId(values[0]?.supplier);
-    for (const v of values) ids.push(await insertPlanItem({ ...v, supplier_id: supplierId }, session?.user_id));
-    return ok({ ids });
+    const r = await createPlanBatch({ label: b.label, supplier: b.supplier, note: b.note, prod_dt: b.prod_dt,
+      delivery_dt: b.delivery_dt, rows: b.rows }, session?.user_id);
+    return r.ok ? ok({ ids: r.ids }) : bad(r.error);
   }
 
   if (action === "photo_set") {
