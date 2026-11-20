@@ -1,6 +1,6 @@
 // scripts/smoke-sales-plan-article.mjs — смоук «план продаж по внутреннему артикулу» (миграция 083).
 // Запуск: PGPASSFILE=/root/.pgpass-admin node scripts/smoke-sales-plan-article.mjs 1 [base]
-// Пишет ТОЛЬКО своё и только в кабинет #1: строки плана в месяце 2099-01 и одну временную привязку
+// Пишет ТОЛЬКО своё и только в кабинет #1: строки плана в месяцах 2099-01..03 (копирование/перенос) и одну временную привязку
 // модели к карточке WB (если у модели её не было). Остальные строки плана сверяются до и после.
 import { readFileSync } from 'node:fs';
 import { sealData } from 'iron-session';
@@ -43,7 +43,7 @@ await admin.connect();
 const fingerprint = async () => (await admin.query(
   `SELECT count(*)::int AS n, md5(COALESCE(string_agg(id||':'||period||':'||platform||':'||coalesce(nm_id::text,'')||':'||coalesce(product_id::text,'')
           ||':'||qty_plan||':'||status||':'||updated_at::text, '|' ORDER BY id), '')) AS h
-     FROM tenant.sales_plan WHERE cabinet_id = $1 AND period <> $2`, [CAB, PERIOD])).rows[0];
+     FROM tenant.sales_plan WHERE cabinet_id = $1 AND period NOT LIKE '2099-%'`, [CAB])).rows[0];
 
 let tempLinkId = null;
 const before = await fingerprint();
@@ -69,7 +69,7 @@ try {
   r = await api('plan', 'POST', { period: PERIOD, platform: 'OZON', sku_label: art.code, article_id: aid, qty_plan: 5, price_no_spp: 900 });
   check('создание строки Ozon по внутреннему артикулу → 200', r.status === 200 && r.data.created, r);
   r = await api('plan', 'POST', { period: PERIOD, platform: 'YA', sku_label: art.code, article_id: aid, qty_plan: 1 });
-  check('Яндекс по внутреннему артикулу тоже можно', r.status === 200, r);
+  check('Яндекс убран (20.11.2026) → 400', r.status === 400, r);
   r = await api('plan', 'POST', { period: PERIOD, platform: 'WB', sku_label: art.code, article_id: aid, qty_plan: 12, price_no_spp: 1000 });
   check('повтор той же модели в месяце — обновление, не дубль', r.status === 200 && r.data.updated && r.data.id === rowId, r);
   r = await api('plan', 'POST', { period: PERIOD, platform: 'WB', sku_label: 'x', article_id: 987654321 });
@@ -101,17 +101,43 @@ try {
     check('после привязки: skus = карточка, no_card снят', it && !it.no_card && it.skus.includes(Number(nm.nm_id)) && it.qty_plan === 15, it);
   } else console.log('SKIP  нет свободной карточки WB для временной привязки');
 
+  // 5б. Копирование и перенос плана (20.11.2026): копии — черновики, дубли пропускаются, перенос — только в пустой месяц.
+  const P2 = '2099-02', P3 = '2099-03';
+  await admin.query(`UPDATE tenant.sales_plan SET approved=1, drr_plan=0.1, margin_plan_pct=0.2, buyout_rate_plan=0.45 WHERE cabinet_id=$1 AND id=$2`, [CAB, rowId]);
+  r = await api('plan', 'POST', { action: 'copy_month', period: PERIOD, target: P2 });
+  check('скопировать месяц: 2 строки (WB+Ozon)', r.status === 200 && r.data.copied === 2 && r.data.skipped.length === 0, r);
+  const cp = (await admin.query(`SELECT * FROM tenant.sales_plan WHERE cabinet_id=$1 AND period=$2 AND platform='WB' AND status='active'`, [CAB, P2])).rows;
+  check('копия: те же поля, черновик', cp.length === 1 && Number(cp[0].article_id) === aid && Number(cp[0].qty_plan) === 15
+    && Number(cp[0].drr_plan) === 0.1 && Number(cp[0].margin_plan_pct) === 0.2 && Number(cp[0].buyout_rate_plan) === 0.45 && Number(cp[0].approved) === 0, cp);
+  const [m2] = (await admin.query(`SELECT 1 FROM tenant.sales_plan_months WHERE cabinet_id=$1 AND period=$2`, [CAB, P2])).rows;
+  check('месяц назначения заведён в меню', !!m2);
+  r = await api('plan', 'POST', { action: 'copy_month', period: PERIOD, target: P2 });
+  check('повторная копия: всё пропущено, не дубли', r.status === 200 && r.data.copied === 0 && r.data.skipped.length === 2, r);
+  r = await api('plan', 'POST', { action: 'copy_row', id: rowId, target: P2 });
+  check('копия строки в месяц, где товар есть → пропуск', r.status === 200 && r.data.copied === 0 && r.data.skipped.length === 1, r);
+  r = await api('plan', 'POST', { action: 'copy_row', id: rowId, target: P3 });
+  check('копия строки в пустой месяц → 1', r.status === 200 && r.data.copied === 1, r);
+  r = await api('plan', 'POST', { action: 'move_month', period: P2, target: P3 });
+  check('перенос в непустой месяц → 400', r.status === 400, r);
+  r = await api('plan', 'POST', { action: 'move_month', period: P2, target: P2 });
+  check('перенос в тот же месяц → 400', r.status === 400, r);
+  await admin.query(`DELETE FROM tenant.sales_plan WHERE cabinet_id=$1 AND period=$2`, [CAB, P3]);
+  r = await api('plan', 'POST', { action: 'move_month', period: P2, target: P3 });
+  const left = (await admin.query(`SELECT count(*)::int n FROM tenant.sales_plan WHERE cabinet_id=$1 AND period=$2 AND status='active'`, [CAB, P2])).rows[0].n;
+  const [m2b] = (await admin.query(`SELECT 1 FROM tenant.sales_plan_months WHERE cabinet_id=$1 AND period=$2`, [CAB, P2])).rows;
+  check('перенос месяца: 2 строки переехали, старый месяц убран', r.status === 200 && r.data.moved === 2 && left === 0 && !m2b, { r, left, m2b });
+
   // 6. Месяц появился в меню (страница), удаление месяца архивирует строки по модели.
   r = await api('plan', 'POST', { action: 'delete_month', period: PERIOD });
-  check('удалить план месяца: строки по модели архивируются (3 площадки)', r.status === 200 && r.data.archived === 3, r);
+  check('удалить план месяца: строки по модели архивируются (2 площадки)', r.status === 200 && r.data.archived === 2, r);
 } catch (e) {
   failed++;
   console.error('FAIL  исключение', e);
 } finally {
-  const d = await admin.query(`DELETE FROM tenant.sales_plan WHERE cabinet_id=$1 AND period=$2`, [CAB, PERIOD]);
-  await admin.query(`DELETE FROM tenant.sales_plan_months WHERE cabinet_id=$1 AND period=$2`, [CAB, PERIOD]);
+  const d = await admin.query(`DELETE FROM tenant.sales_plan WHERE cabinet_id=$1 AND period LIKE '2099-%'`, [CAB]);
+  await admin.query(`DELETE FROM tenant.sales_plan_months WHERE cabinet_id=$1 AND period LIKE '2099-%'`, [CAB]);
   if (tempLinkId) await admin.query(`DELETE FROM tenant.supplier_article_links WHERE cabinet_id=$1 AND id=$2`, [CAB, tempLinkId]);
-  console.log(`уборка: строк плана ${PERIOD} удалено ${d.rowCount}${tempLinkId ? ', временная привязка удалена' : ''}`);
+  console.log(`уборка: строк плана 2099-* удалено ${d.rowCount}${tempLinkId ? ', временная привязка удалена' : ''}`);
   const after = await fingerprint();
   check(`остальные строки плана не тронуты (${after.n})`, before.n === after.n && before.h === after.h, { before, after });
   await supplierSweep(admin, CAB, supMark);

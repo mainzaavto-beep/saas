@@ -221,6 +221,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
       drr_fact_rub: null,
       margin_fact_pct: null,
       margin_fact_rub: null,
+      cost_fact_rub: null, // факт-себестоимость ₽ (для ROI в строке ИТОГО)
       roi_fact: null,
       // % выполнения
       qty_fulfill: null,
@@ -266,6 +267,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     item.drr_fact_rub = adSp;
     item.drr_fact = revenueFact > 0 ? round4(adSp / revenueFact) : null;
     item.margin_fact_rub = marginFactRub;
+    item.cost_fact_rub = round2(costRub);
     item.margin_fact_pct = revenueFact > 0 ? round4(marginFactRub / revenueFact) : null;
     // ROI факт — Пр факт ₽ / Себест факт ₽ (была аппроксимация cost_plan×qty).
     item.roi_fact = (costRub > 0 && marginFactRub != null) ? round4(marginFactRub / costRub) : null;

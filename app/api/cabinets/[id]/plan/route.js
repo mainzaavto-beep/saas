@@ -63,11 +63,49 @@ export const POST = withCabinet(async (req, { cabinet, session }) => {
     await tenantQuery(`DELETE FROM tenant.sales_plan_months WHERE period=$1`, [body.period]);
     return NextResponse.json({ ok: true, period: body.period, archived: archived.length });
   }
+  // Копирование / перенос плана (20.11.2026, решение владельца): чтобы не вбивать одинаковый план руками.
+  //  copy_month {period, target}      — все видимые строки месяца (обе площадки) → target;
+  //  copy_row   {id, target}          — одна строка → target;
+  //  move_month {period, target}      — «переименовать» месяц: строки переезжают, target должен быть пуст.
+  // Копии — черновики (approved=0). Товар, уже стоящий в target на той же площадке, ПРОПУСКАЕТСЯ (не перезаписывается).
+  if (body.action === "copy_month" || body.action === "copy_row" || body.action === "move_month") {
+    const ym = /^\d{4}-(0[1-9]|1[0-2])$/;
+    const target = String(body.target || "");
+    if (!ym.test(target)) return NextResponse.json({ error: "target must be YYYY-MM" }, { status: 400 });
+    if (body.action === "copy_row") {
+      const [src] = await tenantQuery(
+        `SELECT * FROM tenant.sales_plan WHERE id=$1 AND status='active' AND ${planInDirectorySql()}`, [Number(body.id)]);
+      if (!src) return NextResponse.json({ error: "строка плана не найдена" }, { status: 404 });
+      if (src.period === target) return NextResponse.json({ error: "это тот же месяц" }, { status: 400 });
+      const res = await copyPlanRows([src], target, session);
+      return NextResponse.json({ ok: true, target, ...res });
+    }
+    const period = String(body.period || "");
+    if (!ym.test(period)) return NextResponse.json({ error: "period must be YYYY-MM" }, { status: 400 });
+    if (period === target) return NextResponse.json({ error: "это тот же месяц" }, { status: 400 });
+    if (body.action === "copy_month") {
+      const rows = await tenantQuery(
+        `SELECT * FROM tenant.sales_plan WHERE period=$1 AND status='active' AND ${planInDirectorySql()} ORDER BY id`, [period]);
+      const res = await copyPlanRows(rows, target, session);
+      return NextResponse.json({ ok: true, target, ...res });
+    }
+    // move_month: в target не должно быть видимых строк — иначе планы смешаются (тогда — копирование).
+    const [busy] = await tenantQuery(
+      `SELECT count(*)::int AS n FROM tenant.sales_plan WHERE period=$1 AND status='active' AND ${planInDirectorySql()}`, [target]);
+    if (busy.n > 0) return NextResponse.json({ error: `в плане ${target} уже есть товары (${busy.n}) — перенос смешал бы планы; используйте «Скопировать план в…»` }, { status: 400 });
+    const moved = await tenantQuery(
+      `UPDATE tenant.sales_plan SET period=$2, updated_at=now()
+        WHERE period=$1 AND status='active' AND ${planInDirectorySql()} RETURNING id`, [period, target]);
+    await tenantQuery(`DELETE FROM tenant.sales_plan_months WHERE period=$1`, [period]);
+    await ensurePlanMonth(target, session);
+    return NextResponse.json({ ok: true, target, moved: moved.length });
+  }
   for (const f of ["period", "platform", "sku_label"]) {
     if (body[f] == null || body[f] === "") return NextResponse.json({ error: `Missing field: ${f}` }, { status: 400 });
   }
   if (!/^\d{4}-\d{2}$/.test(body.period)) return NextResponse.json({ error: "period must be YYYY-MM" }, { status: 400 });
-  if (!["WB", "OZON", "YA"].includes(body.platform)) return NextResponse.json({ error: "platform must be WB|OZON|YA" }, { status: 400 });
+  // Яндекс убран 20.11.2026 (владелец: на нём не продаём) — новые строки только WB/Ozon.
+  if (!["WB", "OZON"].includes(body.platform)) return NextResponse.json({ error: "platform must be WB|OZON" }, { status: 400 });
 
   const articleId = body.article_id != null && body.article_id !== "" ? Number(body.article_id) : null;
   const nmId = body.nm_id != null && body.nm_id !== "" ? Number(body.nm_id) : null;
@@ -161,6 +199,42 @@ export const POST = withCabinet(async (req, { cabinet, session }) => {
   );
   return NextResponse.json({ ok: true, id: rows[0]?.id, created: true });
 }, { requireRole: 'manager' });
+
+async function ensurePlanMonth(period, session) {
+  await tenantQuery(
+    `INSERT INTO tenant.sales_plan_months (cabinet_id, period, created_by)
+     VALUES (current_setting('app.cabinet_id')::bigint, $1, $2) ON CONFLICT DO NOTHING`,
+    [period, session?.user_id ?? null]);
+}
+
+// Копия строк плана в месяц target. Ключ «тот же товар» — как у upsert в POST: модель, иначе артикул
+// площадки, иначе подпись. Уже стоящие в target — пропускаются. Возвращает { copied, skipped:[подписи] }.
+async function copyPlanRows(rows, target, session) {
+  let copied = 0;
+  const skipped = [];
+  for (const r of rows) {
+    const [dup] = r.article_id != null
+      ? await tenantQuery(`SELECT id FROM tenant.sales_plan WHERE period=$1 AND platform=$2 AND article_id=$3 AND status='active'`, [target, r.platform, r.article_id])
+      : r.nm_id != null
+        ? await tenantQuery(`SELECT id FROM tenant.sales_plan WHERE period=$1 AND platform=$2 AND nm_id=$3 AND status='active'`, [target, r.platform, r.nm_id])
+        : r.product_id != null
+          ? await tenantQuery(`SELECT id FROM tenant.sales_plan WHERE period=$1 AND platform=$2 AND product_id=$3 AND status='active'`, [target, r.platform, r.product_id])
+          : await tenantQuery(`SELECT id FROM tenant.sales_plan WHERE period=$1 AND platform=$2 AND sku_label=$3 AND nm_id IS NULL AND product_id IS NULL AND article_id IS NULL AND status='active'`, [target, r.platform, r.sku_label]);
+    if (dup) { skipped.push(`${r.sku_label} (${r.platform})`); continue; }
+    await tenantQuery(
+      `INSERT INTO tenant.sales_plan (cabinet_id, period, platform, nm_id, product_id, sku_label, category,
+         qty_plan, revenue_plan, drr_plan, margin_plan_pct, buyout_rate_plan, price_no_spp, cost_plan,
+         launch_date, is_new_sku, status, approved, note, article_id, created_at, updated_at)
+       VALUES (current_setting('app.cabinet_id')::bigint,
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'active',0,$16,$17, now(), now())`,
+      [target, r.platform, r.nm_id, r.product_id, r.sku_label, r.category, r.qty_plan, r.revenue_plan,
+       r.drr_plan, r.margin_plan_pct, r.buyout_rate_plan, r.price_no_spp, r.cost_plan,
+       r.launch_date, r.is_new_sku, r.note, r.article_id]);
+    copied++;
+  }
+  await ensurePlanMonth(target, session);
+  return { copied, skipped };
+}
 
 export const DELETE = withCabinet(async (req, { cabinet }) => {
   const url = new URL(req.url);
