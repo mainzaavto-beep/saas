@@ -24,29 +24,19 @@
 
 ## Review Focus
 
-1. Модель без привязанных карточек — остаток 0, размеров нет: строка видна с пометкой «нет карточек», предложение считается от нуля, без падения. → тест в Task 2 `buildOrderPlan: модель без карточек`.
-2. Приезд заказанного в прошлом, но не принят (просрочен) — считается приездом «сегодня», а не теряется. → Task 2 `просроченный приезд = сегодня`.
-3. Месяц плана, где у модели 0 / строки нет — спрос 0 на этот месяц, слоты не ломаются; слоты после конца плана не строятся. → Task 2 `конец горизонта плана`.
-4. Повторное нажатие кнопки на тот же слот (двойной клик, вторая вкладка) — второй раз предложение уже ≈ 0; роут не принимает пустую партию (qty 0 → 400). → Task 4 смоук `повторное place`.
-5. Позиция заказа/партия плана, не сопоставленная с моделью (`groupKey` вида `l:`/`h:`) — в расчёт не идёт и выводится списком `unmatched`. → Task 2 `несопоставленное — в unmatched`.
+1. Модель без привязанных карточек — остаток 0, размеров нет: строка видна с пометкой «нет карточек», предложение считается от нуля, без падения. → тест в Task 1 `buildOrderPlan: модель без карточек`.
+2. Приезд заказанного в прошлом, но не принят (просрочен) — считается приездом «сегодня», а не теряется. → Task 1 `просроченный приезд = сегодня`.
+3. Месяц плана, где у модели 0 / строки нет — спрос 0 на этот месяц, слоты не ломаются; слоты после конца плана не строятся. → Task 1 `конец горизонта плана`.
+4. Повторное нажатие кнопки на тот же слот (двойной клик, вторая вкладка) — второй раз предложение уже ≈ 0; роут не принимает пустую партию (qty 0 → 400). → Task 3 смоук `повторное place`.
+5. Позиция заказа/партия плана, не сопоставленная с моделью (`groupKey` вида `l:`/`h:`) — в расчёт не идёт и выводится списком `unmatched`. → Task 1 `несопоставленное — в unmatched`.
 
 ---
 
-### Task 1: Привязка карточек и названий у поставщика (данные кабинета #1)
+Привязку карточек WB/Ozon к моделям делает владелец сам на «Справочнике артикулов» (решение 20.11.2026); позиции заказов уже
+сопоставлены с моделями через названия у поставщика (проверено: все 4 225 шт → BK001–BK011). До привязки карточек расчёт
+идёт с остатком МП 0 и размерами из прошлых заказов — это штатный режим, не ошибка.
 
-**Files:**
-- Create: `scripts/suggest-article-links.mjs`
-
-**Interfaces:**
-- Produces: заполненные `tenant.supplier_article_links` и `tenant.supplier_article_aliases` для BK001–BK011 (#1).
-
-- [ ] **Step 1:** Скрипт `node scripts/suggest-article-links.mjs 1` (чтение под `saas_ro`): для каждой живой модели печатает кандидатов — WB `wb_articles` (nm_id, name, vendor_code) и Ozon `ozon_products` (product_id, name, offer_id) с совпадением по нормализованному названию модели (`normLabel` из `lib/purchaseItems.js`, слова цвета и узора), и тексты позиций заказов без модели (`purchase_order_lines.article_id IS NULL`, distinct label) с моделью-кандидатом. Вывод — JSON-файл `scratchpad/article-links-candidates.json` формата `{links:[{article_id, code, platform, nm_id|product_id, variant|null, name}], aliases:[{article_id, code, label}]}` + читаемая таблица в stdout.
-- [ ] **Step 2:** Показать таблицу владельцу. **Стоп до его «да»** (он может вычеркнуть строки — правится JSON).
-- [ ] **Step 3:** `PGPASSFILE=/root/.pgpass-admin node scripts/suggest-article-links.mjs 1 --apply scratchpad/article-links-candidates.json` — пишет теми же SQL, что `supplier-articles` `link_add`/`alias_add` (с их проверками: чужая привязка → пропуск с сообщением), внутри `withTenant(1)`. Отказ при `CAB !== 1`.
-- [ ] **Step 4:** Проверка: `psql -h localhost -U saas_ro -d saas -Atc "select count(distinct supplier_article_id) from tenant.supplier_article_links where cabinet_id=1"` → 11; на `/fin-plan` у BK-строк появился факт.
-- [ ] **Step 5:** Commit `scripts/suggest-article-links.mjs`.
-
-### Task 2: Чистое ядро `lib/orderPlan.js`
+### Task 1: Чистое ядро `lib/orderPlan.js`
 
 **Files:**
 - Create: `lib/orderPlan.js`, `lib/__tests__/orderPlan.test.mjs`
@@ -93,7 +83,7 @@ dupWarning: есть incoming source='plan' и source='order' с |date_a − dat
 - [ ] **Step 4:** `node --test lib/__tests__/orderPlan.test.mjs` → все PASS.
 - [ ] **Step 5:** Commit `lib/orderPlan.js lib/__tests__/orderPlan.test.mjs`.
 
-### Task 3: Источники данных `lib/orderPlanData.js` (+ вынос из `purchaseNeedData.js`)
+### Task 2: Источники данных `lib/orderPlanData.js` (+ вынос из `purchaseNeedData.js`)
 
 **Files:**
 - Modify: `lib/purchaseNeedData.js` (вынести загрузку остатков в экспортируемую функцию, поведение `loadPurchaseNeed` без изменений)
@@ -101,7 +91,7 @@ dupWarning: есть incoming source='plan' и source='order' с |date_a − dat
 
 **Interfaces:**
 - Produces (в `lib/purchaseNeedData.js`): `loadStockSources() → { wbStock:[{sku_key, available, in_way_from}], ozStock:[{sku_key, available}], posRows, skuRows, inTransit:[{ff_inventory_id, qty, platform}] }` — ровно те запросы, что сейчас внутри `loadPurchaseNeed`; `loadPurchaseNeed` вызывает её.
-- Produces (в `lib/orderPlanData.js`): `loadOrderPlanInput({ today, role }) → { models, unmatched, privacy }` в формате входа `buildOrderPlan` (Task 2).
+- Produces (в `lib/orderPlanData.js`): `loadOrderPlanInput({ today, role }) → { models, unmatched, privacy }` в формате входа `buildOrderPlan` (Task 1).
 
 Источники по модели (`articleId`):
 - **demand**: `sales_plan sp` под `planInDirectorySql('sp')`, `status <> 'archived'`, `period >= месяц(today)`; модель — `sp.article_id`, иначе через `loadArticleSkus('WB'|'OZON')` по `nm_id`/`product_id`. Σ WB+Ozon по `(articleId, period)`.
@@ -113,19 +103,19 @@ dupWarning: есть incoming source='plan' и source='order' с |date_a − dat
 
 - [ ] **Step 1:** Бэкап `lib/purchaseNeedData.js`; снять эталон: `node scripts/smoke-purchase-need.mjs 1 > scratchpad/pn-before.txt`.
 - [ ] **Step 2:** Вынести `loadStockSources`, `loadPurchaseNeed` через неё.
-- [ ] **Step 3:** `node --test lib/__tests__/purchaseNeed.test.mjs` PASS и `node scripts/smoke-purchase-need.mjs 1` — зелёный, вывод совпадает с эталоном (после build — Task 4 Step 6; здесь — запуск функции напрямую скриптом `node -e` с `withTenant(1)`, сравнить JSON до/после).
+- [ ] **Step 3:** `node --test lib/__tests__/purchaseNeed.test.mjs` PASS и `node scripts/smoke-purchase-need.mjs 1` — зелёный, вывод совпадает с эталоном (после build — Task 3 Step 6; здесь — запуск функции напрямую скриптом `node -e` с `withTenant(1)`, сравнить JSON до/после).
 - [ ] **Step 4:** Написать `lib/orderPlanData.js`.
 - [ ] **Step 5:** Проверка на #1 скриптом `node -e` (`withTenant(1, () => loadOrderPlanInput(...))`): 11 моделей, Σ demand по месяцам = Σ `qty_plan` из SQL (1766 декабрь, 3216 январь); Σ incoming source order = Σ незавершённых частей «Товаров в закупке» по `a:`-ключам.
 - [ ] **Step 6:** Commit `lib/purchaseNeedData.js lib/orderPlanData.js`.
 
-### Task 4: Роут, страница, меню, смоук
+### Task 3: Роут, страница, меню, смоук
 
 **Files:**
 - Create: `app/api/cabinets/[id]/order-plan/route.js`, `app/cabinets/[id]/order-plan/page.js`, `app/cabinets/[id]/order-plan/OrderPlanPage.jsx`, `scripts/smoke-order-plan.mjs`
 - Modify: `lib/cabinetNav.js` (пункт после `production-plan`: `{ key: "order-plan", label: "План заказов", icon: "🗓", href: "/order-plan" }`), `lib/productionPlanData.js` или `lib/productionPlan.js` (общий шаг создания партий), `app/api/cabinets/[id]/production-plan/route.js` (использует общий шаг)
 
 **Interfaces:**
-- Consumes: `loadOrderPlanInput` (Task 3), `buildOrderPlan`, `parseOrderPlanParams` (Task 2).
+- Consumes: `loadOrderPlanInput` (Task 2), `buildOrderPlan`, `parseOrderPlanParams` (Task 1).
 - Produces:
   - `createPlanBatch({ label, supplier, note, prod_dt, delivery_dt, rows:[{variant, qty}] }, userId) → { ok:true, ids } | { ok:false, error }` в `lib/productionPlanData.js` — вынесенное тело `action === "create"` (валидация `validatePlanInput`, `PLAN_ROWS_MAX`, `ensureSupplierId`, `insertPlanItem`); production-plan `create` вызывает её (поведение то же).
   - GET `/api/cabinets/[id]/order-plan?cadence&prod&delivery&safety&first` → `{ ok, params, slots, rows, totals, unmatched, today, role }`.
