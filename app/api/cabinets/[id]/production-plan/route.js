@@ -14,6 +14,10 @@ import {
   loadPlanItems, loadPlanPhotos, lockPlanItem, insertPlanItem, updatePlanItem, deletePlanItem, setPlanPhoto, clearPlanPhoto,
 } from "@/lib/productionPlanData.js";
 import { loadPrivacy, ensureSupplierId } from "@/lib/suppliersData.js";
+import { buildNovelties, validateRoundInput, canDecide, canDeleteRound } from "@/lib/novelty.js";
+import {
+  loadRounds, lockRounds, lockArticle, roundArticle, insertRound, updateRound, setDecision, deleteRound,
+} from "@/lib/noveltyData.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -51,7 +55,10 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   }
   const suppliers = [...new Set(entries.map((e) => e.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
   const articles = directory.map((a) => ({ code: a.code }));
-  return NextResponse.json({ ok: true, entries, photos: ctx.keys(photos), catalogPhotos, today, suppliers, articles, role: cabinet.role });
+  // Новинки и метки моделей (19.11.2026, миграция 087): круги образца; комментарии кругов — только владельцу.
+  const { novelties, badges } = buildNovelties(directory, await loadRounds(), rows, { owner: cabinet.role === "owner" });
+  return NextResponse.json({ ok: true, entries, photos: ctx.keys(photos), catalogPhotos, today, suppliers, articles, novelties, badges,
+    role: cabinet.role });
 });
 
 // Известные ключи товаров l:<текст> кабинета — перевести замаскированный h:-ключ сотрудника обратно.
@@ -71,6 +78,12 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
     const key = (await loadPrivacy(cabinet.role)).unkey(b.key, await knownLabelKeys());
     if (!key) return bad("товар не найден");
     b.key = key;
+  }
+
+  // Круги образца новинок (19.11.2026) — только владелец: в комментариях бывает фабрика/контакты.
+  if (String(action || "").startsWith("round_")) {
+    if (cabinet.role !== "owner") return bad("этапы новинок ведут владельцы", 403);
+    return roundAction(action, b, session);
   }
 
   // Действия без id партии — до проверки id.
@@ -130,3 +143,54 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
 
   return bad("unknown action");
 }, { requireRole: "manager" });
+
+// round_create { article_id, даты, note } | round_update { id, даты, note } | round_decide { id, decision|null }
+// | round_delete { id }. Решение и удаление — только у последнего круга (lib/novelty.js); «Доработка» сразу открывает
+// следующий пустой круг. Всё под блокировкой кругов артикула.
+async function roundAction(action, b, session) {
+  if (action === "round_create") {
+    const articleId = posId(b.article_id);
+    const art = articleId ? await lockArticle(articleId) : null;
+    if (!art) return bad("модель не найдена", 404);
+    if (!art.dev_started_at) return bad("модель не отмечена как новинка");
+    const v = validateRoundInput(b);
+    if (!v.ok) return bad(v.error);
+    const rounds = await lockRounds(articleId);
+    const last = rounds[rounds.length - 1];
+    if (last && !last.decision) return bad(`сначала решение по кругу ${last.round_no}`);
+    if (last && last.decision !== "rework") return bad("разработка окончена — новый круг не нужен");
+    const id = await insertRound(articleId, (last?.round_no || 0) + 1, v.value, session?.user_id);
+    return ok({ id });
+  }
+  const id = posId(b?.id);
+  if (!id) return bad("id required");
+  const articleId = await roundArticle(id);
+  if (!articleId || !(await lockArticle(articleId))) return bad("круг не найден", 404);
+  const rounds = await lockRounds(articleId);
+  const cur = rounds.find((r) => r.id === id);
+  if (!cur) return bad("круг не найден", 404);
+
+  if (action === "round_update") {
+    const pick = (k) => (b[k] === undefined ? cur[k] : b[k]);
+    const v = validateRoundInput({ sew_due: pick("sew_due"), sew_done: pick("sew_done"), arrive_due: pick("arrive_due"),
+      arrive_done: pick("arrive_done"), note: pick("note") });
+    if (!v.ok) return bad(v.error);
+    await updateRound(id, v.value);
+    return ok();
+  }
+  if (action === "round_decide") {
+    const decision = b.decision ?? null;
+    const err = canDecide(rounds, id, decision);
+    if (err) return bad(err);
+    await setDecision(id, decision, todayMsk());
+    if (decision === "rework") return ok({ next: await insertRound(articleId, cur.round_no + 1, {}, session?.user_id) });
+    return ok();
+  }
+  if (action === "round_delete") {
+    const err = canDeleteRound(rounds, id);
+    if (err) return bad(err);
+    await deleteRound(id);
+    return ok();
+  }
+  return bad("unknown action");
+}

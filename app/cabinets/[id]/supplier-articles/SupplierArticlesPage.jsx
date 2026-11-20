@@ -6,6 +6,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { C, soft } from "@/lib/palette.js";
 import { shrink } from "@/lib/photoShrink.js";
+import { BADGES, STAGE_LABELS } from "@/lib/novelty.js";
+
+// Метка модели (19.11.2026): «Разработка» / «Первый заказ» / «Боевой» — тем же расчётом, что в «Производственном плане».
+const BADGE_TONE = { dev: "warn", first_order: "accent", live: "pos" };
 import CatalogPicker from "../fin-purchases/[orderId]/CatalogPicker";
 import ModelPicker from "../fin-purchases/[orderId]/ModelPicker";
 
@@ -73,10 +77,10 @@ export default function SupplierArticlesPage({ cabinetId }) {
     } finally { setBusy(false); }
   }
 
-  async function create(e) {
+  async function create(e, novelty = false) {
     e?.preventDefault();
     if (!add.code.trim()) return;
-    if (await post("create", add)) setAdd(EMPTY);
+    if (await post("create", novelty ? { ...add, novelty: true } : add)) setAdd(EMPTY);
   }
   function choosePhoto(id) { photoFor.current = id; fileRef.current?.click(); }
   async function onFile(e) {
@@ -160,7 +164,18 @@ export default function SupplierArticlesPage({ cabinetId }) {
           <tbody>
             {items.map((a) => (
               <tr key={a.id} style={{ borderBottom: `1px solid ${soft("line", 50)}` }}>
-                <td style={td}>{cell(a, "code", 140, "", true)}</td>
+                <td style={td}>
+                  {cell(a, "code", 140, "", true)}
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 3, fontSize: 11 }}>
+                    {a.badge && <span title={a.badge === "dev" && a.stage ? `${a.stage.roundNo ? `круг ${a.stage.roundNo} · ` : ""}${STAGE_LABELS[a.stage.state]}` : ""}
+                      style={{ padding: "0 6px", borderRadius: 6, whiteSpace: "nowrap", background: soft(BADGE_TONE[a.badge], 22) }}>{BADGES[a.badge]}</span>}
+                    {isOwner && (a.dev_started_at
+                      ? <span style={{ color: C.muted, cursor: "pointer" }} title="Этапы образца перестанут показываться (не удаляются)"
+                          onClick={() => !busy && post("dev_clear", { id: a.id })}>убрать из новинок</span>
+                      : <span style={{ color: C.accent, cursor: "pointer" }} title="Отслеживать круги образца в «Производственном плане»"
+                          onClick={() => !busy && post("dev_set", { id: a.id })}>сделать новинкой</span>)}
+                  </div>
+                </td>
                 <td style={td}>
                   <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
                     <div onClick={() => canEdit && !busy && choosePhoto(a.id)} title={canEdit ? (a.photo ? "Заменить фото" : "Загрузить фото") : ""}
@@ -208,6 +223,8 @@ export default function SupplierArticlesPage({ cabinetId }) {
                   onKeyDown={(e) => e.key === "Enter" && create(e)} /></td>
                 <td style={td} colSpan={5}>
                   <button style={{ ...btn, borderColor: C.accent }} disabled={busy || !add.code.trim()} onClick={create}>+ Модель</button>
+                  {isOwner && <button style={{ ...btn, borderColor: C.warn, marginLeft: 6 }} disabled={busy || !add.code.trim()}
+                    title="Модель в разработке: круги образца ведутся в «Производственном плане»" onClick={(e) => create(e, true)}>+ Новинка</button>}
                   <span style={{ color: C.muted, fontSize: 12, marginLeft: 8 }}>фото, поставщики и карточки — после добавления</span>
                 </td>
               </tr>

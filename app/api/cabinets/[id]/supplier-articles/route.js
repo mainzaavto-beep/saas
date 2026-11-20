@@ -13,6 +13,9 @@ import { normLabel, directoryUsage, directoryConflict, validateArticleInput, val
 import { validatePhotoInput } from "@/lib/productionPlan.js";
 import { ensureSupplierId } from "@/lib/suppliersData.js";
 import { staffConflict } from "@/lib/supplierPrivacy.js";
+import { buildItems, todayMsk } from "@/lib/purchaseItems.js";
+import { buildNovelties } from "@/lib/novelty.js";
+import { loadRounds, insertRound, setDevStarted } from "@/lib/noveltyData.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,7 +28,11 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   const directory = await loadDirectory();
   const bundles = await loadAllBundles();
   const { usage, unbound } = directoryUsage(directory, bundles);
-  const items = directory.map((a) => ({ ...a, usage: usage.get(a.id) || { lines: 0, qty: 0, orders: 0 } }));
+  // Метка «Разработка / Первый заказ / Боевой» (19.11.2026) — тем же расчётом, что в «Производственном плане».
+  const { badges, novelties } = buildNovelties(directory, await loadRounds(), buildItems(bundles, { today: todayMsk(), directory }).rows);
+  const stageBy = new Map(novelties.map((n) => [n.id, n.stage]));
+  const items = directory.map((a) => ({ ...a, usage: usage.get(a.id) || { lines: 0, qty: 0, orders: 0 },
+    badge: badges[`a:${a.id}`] || null, stage: stageBy.get(a.id) || null }));
   const suppliers = [...new Set(bundles.map((b) => b.order.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
   // Названия товара у фабрик, поставщики и тексты позиций заказов — тайна владельца (16.11.2026): сотрудник видит
   // модель, фото и карточки WB/Ozon, но не алиасы, не блок «из заказов» и не список поставщиков.
@@ -44,12 +51,14 @@ async function insertAlias(articleId, alias) {
   await carryOverLabelData(articleId, alias.code);
 }
 
-export const POST = withCabinet(async (req, { cabinet }) => {
+export const POST = withCabinet(async (req, { session, cabinet }) => {
   const b = await req.json().catch(() => ({}));
   const action = b?.action;
   // Названия у поставщиков ведут владельцы (16.11.2026); удаление модели стирает и её названия у фабрик — тоже владелец.
   if (cabinet.role !== "owner") {
     if (["alias_add", "alias_delete", "delete"].includes(action)) return bad("названия у поставщиков ведут владельцы", 403);
+    // Новинки и их этапы ведут владельцы (19.11.2026).
+    if (["dev_set", "dev_clear"].includes(action) || b?.novelty) return bad("новинки ведут владельцы", 403);
     if (b) delete b.alias;
   }
   const directory = await loadDirectory();
@@ -75,6 +84,11 @@ export const POST = withCabinet(async (req, { cabinet }) => {
     await carryOverLabelData(id, v.value.code);
     if (v.value.name) await carryOverLabelData(id, v.value.name);
     if (alias) await insertAlias(id, alias);
+    // «+ Новинка» (только владелец — проверено выше): отметка и первый круг образца (даты — потом, в плане).
+    if (b.novelty) {
+      await setDevStarted(id, true);
+      await insertRound(id, 1, {}, session?.user_id);
+    }
     return ok({ id });
   }
 
@@ -116,6 +130,12 @@ export const POST = withCabinet(async (req, { cabinet }) => {
 
   // Удаление модели мягкое; названия у поставщиков удаляются жёстко, чтобы их можно было отдать другой модели.
   // Привязки карточек остаются в БД (читаются только у живых моделей).
+  // Отметить модель новинкой / снять отметку (круги не удаляются — просто не показываются).
+  if (action === "dev_set" || action === "dev_clear") {
+    await setDevStarted(id, action === "dev_set");
+    return ok();
+  }
+
   if (action === "delete") {
     await tenantQuery(`DELETE FROM tenant.supplier_article_aliases WHERE article_id = $1`, [id]);
     await tenantQuery(`UPDATE tenant.supplier_articles SET deleted_at = now(), updated_at = now() WHERE id = $1`, [id]);

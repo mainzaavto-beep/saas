@@ -1,7 +1,7 @@
 "use client";
 // «Производственный план» (15.11.2026): сетка на 6 месяцев «товар × даты» — фото, артикул, заказано / план / всего,
 // дальше дни, недели или месяцы. Три вида: «Производство» (когда заканчивается производство), «Поставки» (когда
-// товар приезжает) и «Общий» (оба события разом: производство — жёлтым, поставка — зелёным).
+// товар приезжает) и «Общий» (оба события разом: 🏭 производство, 🚚 приезд). Цвет цифры — заказ (у каждого заказа товара свой), план — пунктир без заливки; строка товара раскрывается по заказам и партиям плана, лот — по размерам (19.11.2026).
 // В сетке — позиции существующих заказов (читаются как есть) и партии плана, вписанные руками прямо здесь
 // (ещё не заказаны). Расчёт — lib/productionPlan.js, данные — роут production-plan.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -10,8 +10,9 @@ import { shrink } from "@/lib/photoShrink.js";
 import { addDays, normLabel, DELIVERY_DAYS_DEFAULT } from "@/lib/purchaseItems.js";
 import {
   buildPlanGrid, knownProducts, photoFor, planHorizon, monthLabel, PLAN_MODES, PLAN_MODE_LABELS, PLAN_SCALES,
-  PLAN_SCALE_LABELS, PLAN_STATUS_LABELS, PLAN_STATUS_TONE, PLAN_MONTHS, PLAN_KINDS, PLAN_KIND_LABELS, PLAN_KIND_TONE,
+  PLAN_SCALE_LABELS, PLAN_STATUS_LABELS, PLAN_STATUS_TONE, PLAN_MONTHS, PLAN_KINDS, PLAN_KIND_LABELS, LOT_COLORS, lotKeyOf,
 } from "@/lib/productionPlan.js";
+import { BADGES, DECISION_LABELS, DECISIONS, STAGE_LABELS, SAMPLE_TRANSIT_DAYS, sampleMarks } from "@/lib/novelty.js";
 
 const FONT = "system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
 const nf0 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
@@ -20,7 +21,7 @@ const ddmmyy = (d) => (d ? `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}`
 const inp = { padding: "6px 10px", borderRadius: 8, border: `1px solid ${C.line}`, background: C.surface, color: C.ink, fontSize: 13 };
 const td = { padding: "5px 6px" };
 const pill = { display: "inline-block", minWidth: 30, padding: "1px 6px", borderRadius: 6, fontSize: 12, margin: 1, whiteSpace: "nowrap" };
-const PHOTO_W = 56, NAME_W = 230;
+const PHOTO_W = 56, NAME_W = 260;
 const CSS = `
 .pp-cell{cursor:pointer}
 .pp-cell:hover{outline:1px solid var(--accent);outline-offset:-1px}
@@ -35,34 +36,107 @@ function ownPhotoKey(group, photos) {
   return null;
 }
 
-// Вид «Общий»: по плашке на событие, цвет — событие (производство / поставка), просроченное — красный текст.
-function KindChips({ c, late }) {
-  return PLAN_KINDS.filter((k) => c.kinds[k]).map((k) => {
-    const x = c.kinds[k], open = x.ordered - x.done, tone = PLAN_KIND_TONE[k], name = PLAN_KIND_LABELS[k].toLowerCase();
-    const col = late ? C.neg : C.ink;
-    return (
-      <span key={k} style={{ display: "inline-block" }}>
-        {open > 0 && <span title={`${name} · заказано · ${PLAN_STATUS_LABELS[x.status] || ""}`}
-          style={{ ...pill, color: col, background: soft(tone, 30) }}>{nf0.format(open)}</span>}
-        {x.done > 0 && <span title={`${name} · выполнено`} style={{ ...pill, color: C.muted, background: soft(tone, 10) }}>✓{nf0.format(x.done)}</span>}
-        {x.planned > 0 && <span title={`${name} · в плане — ещё не заказано`}
-          style={{ ...pill, padding: "0 5px", color: col, background: soft(tone, 8), border: `1px dashed ${C[tone]}` }}>{nf0.format(x.planned)}</span>}
-      </span>
-    );
-  });
+// Цифры ячейки — по лотам (19.11.2026, решение владельца): у каждого заказа товара свой цвет, план — пунктир без
+// заливки. Этап — в подсказке; просрочка — красная рамка; выполненное — одной серой цифрой с ✓. В «Общем» перед цифрой
+// значок события: 🏭 производство, 🚚 приезд.
+const KIND_ICON = { production: "🏭", delivery: "🚚" };
+const lotName = (l) => (l.source === "plan" ? `План${l.note ? ` · ${l.note}` : ""}` : `Заказ ${l.orderNo ? `№${l.orderNo}` : `#${l.orderId}`}`);
+const arrivalText = (l) => (!l?.arrival ? "—" : `${l.arrivalDone ? "✓ " : l.arrivalDefault ? "≈ " : ""}${ddmmyy(l.arrival)}`);
+function LotChip({ lot, x, late, icon, kindName }) {
+  const plan = lot.source === "plan";
+  const qty = plan ? x.planned - (x.done || 0) : x.ordered - x.done;
+  if (!(qty > 0)) return null;
+  const parts = [kindName, lotName(lot), lot.supplier, plan ? "в плане — ещё не заказано" : PLAN_STATUS_LABELS[x.status] || "",
+    lot.arrival ? `приезд ${arrivalText(lot)}` : null, late ? "просрочено" : null].filter(Boolean);
+  const style = plan
+    ? { ...pill, padding: "0 5px", background: C.surface, color: late ? C.neg : C.ink, border: `1px dashed ${late ? C.neg : C.muted}` }
+    : { ...pill, padding: "0 5px", background: `${lot.color}38`, color: C.ink, border: `1px solid ${late ? C.neg : lot.color}`,
+        ...(late ? { boxShadow: `inset 0 0 0 1px ${C.neg}` } : {}) };
+  return <span title={parts.join(" · ")} style={style}>{icon ? <span style={{ fontSize: 10, marginRight: 2 }}>{icon}</span> : null}{nf0.format(qty)}</span>;
 }
 
-function CellChips({ c, late, mode }) {
-  if (mode === "all") return <KindChips c={c} late={late} />;
-  const open = c.ordered - c.done;
+function CellChips({ c, late, mode, lots }) {
+  const done = mode === "all" ? PLAN_KINDS.reduce((sum, k) => sum + (c.kinds[k]?.done || 0), 0) : c.done;
+  if (mode === "all") {
+    return (
+      <>
+        {PLAN_KINDS.map((k) => lots.map((l) => {
+          const x = c.byLot[l.key]?.kinds?.[k];
+          return x ? <LotChip key={`${k}|${l.key}`} lot={l} x={x} late={late} icon={KIND_ICON[k]} kindName={PLAN_KIND_LABELS[k]} /> : null;
+        }))}
+        {done > 0 && <span title="выполнено" style={{ ...pill, color: C.muted, background: soft("muted", 12) }}>✓{nf0.format(done)}</span>}
+      </>
+    );
+  }
   return (
     <>
-      {open > 0 && <span title={`заказано · ${PLAN_STATUS_LABELS[c.status] || ""}`}
-        style={{ ...pill, background: soft(late ? "neg" : PLAN_STATUS_TONE[c.status] || "muted", 26) }}>{nf0.format(open)}</span>}
-      {c.done > 0 && <span title="выполнено" style={{ ...pill, color: C.muted, background: soft("muted", 12) }}>✓{nf0.format(c.done)}</span>}
-      {c.planned > 0 && <span title="в плане — ещё не заказано"
-        style={{ ...pill, padding: "0 5px", border: `1px dashed ${late ? C.neg : C.accent2}` }}>{nf0.format(c.planned)}</span>}
+      {lots.map((l) => (c.byLot[l.key] ? <LotChip key={l.key} lot={l} x={c.byLot[l.key]} late={late} /> : null))}
+      {done > 0 && <span title="выполнено" style={{ ...pill, color: C.muted, background: soft("muted", 12) }}>✓{nf0.format(done)}</span>}
     </>
+  );
+}
+
+// Новинки (19.11.2026): метка модели и этапы образца в ячейках — ✂ пошив/доработка, ✈ приезд образца, номер круга.
+const BADGE_TONE = { dev: "warn", first_order: "accent", live: "pos" };
+const SAMPLE_ICON = { sew: "✂", arrive: "✈" };
+const SAMPLE_NAME = { sew: "пошив образца", arrive: "образец приезжает" };
+function BadgePill({ badge, stage }) {
+  if (!badge) return null;
+  const text = badge === "dev" && stage?.roundNo ? `${BADGES.dev} · круг ${stage.roundNo} · ${STAGE_LABELS[stage.state]}`
+    : badge === "dev" ? `${BADGES.dev} · ${STAGE_LABELS[stage?.state || "none"]}` : BADGES[badge];
+  return <span title={text} style={{ ...pill, minWidth: 0, margin: 0, padding: "0 5px", fontSize: 10, color: C.ink,
+    background: soft(BADGE_TONE[badge], 22), flex: "none" }}>{text}</span>;
+}
+function SampleChips({ marks }) {
+  return marks.map((m, i) => (
+    <span key={i} title={`Круг ${m.roundNo}: ${SAMPLE_NAME[m.kind]}${m.isDefault ? ` (расчёт: пошив + ${SAMPLE_TRANSIT_DAYS} дн)` : ""}${m.late ? " · просрочено" : ""}${m.done ? " · сделано" : ""}`}
+      style={{ ...pill, minWidth: 0, padding: "0 4px", background: C.surface, color: m.done ? C.muted : m.late ? C.neg : C.ink,
+        border: `1px solid ${m.late ? C.neg : soft("warn", 70)}`, fontStyle: m.isDefault ? "italic" : "normal" }}>
+      {SAMPLE_ICON[m.kind]}{m.roundNo}</span>
+  ));
+}
+
+// Круг образца в окне новинки: даты план/факт, комментарий (только владельцу), решение у последнего.
+function RoundRow({ r, last, canEdit, busy, post }) {
+  const [v, setV] = useState({ sew_due: r.sew_due || "", sew_done: r.sew_done || "", arrive_due: r.arrive_due || "", arrive_done: r.arrive_done || "", note: r.note || "" });
+  const set = (k) => (ev) => setV({ ...v, [k]: ev.target.value });
+  const lab = { fontSize: 11, color: C.muted };
+  const dateIn = (k, label) => (
+    <label style={lab}>{label}<br />
+      {canEdit ? <input type="date" value={v[k]} onChange={set(k)} style={{ ...inp, width: 136 }} />
+        : <span style={{ fontSize: 13, color: C.ink }}>{r[k] ? ddmmyy(r[k]) : "—"}</span>}
+    </label>
+  );
+  return (
+    <div style={{ padding: "8px 0", borderBottom: `1px solid ${soft("line", 50)}` }}>
+      <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>
+        Круг {r.round_no}{r.round_no > 1 ? " · доработка" : ""}
+        {r.decision && <span style={{ ...pill, marginLeft: 8, background: soft(r.decision === "rework" ? "warn" : "pos", 22) }}>{DECISION_LABELS[r.decision]}</span>}
+      </div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "flex-end" }}>
+        {dateIn("sew_due", r.round_no > 1 ? "Доработка до" : "Пошив до")}
+        {dateIn("sew_done", "Сшит (факт)")}
+        {dateIn("arrive_due", `Образец ≈${!v.arrive_due && (v.sew_done || v.sew_due) ? ` (+${SAMPLE_TRANSIT_DAYS} дн)` : ""}`)}
+        {dateIn("arrive_done", "Приехал (факт)")}
+        {canEdit && <label style={{ ...lab, flex: "1 1 160px" }}>Комментарий<br />
+          <input value={v.note} onChange={set("note")} style={{ ...inp, width: "100%", boxSizing: "border-box" }} /></label>}
+        {canEdit && <button disabled={busy} onClick={() => post({ action: "round_update", id: r.id, ...v })}
+          style={{ ...inp, cursor: "pointer", borderColor: C.accent }}>Сохранить</button>}
+      </div>
+      {canEdit && last && (
+        <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}>
+          {!r.decision
+            ? <>
+                <span style={lab}>Решение по образцу:</span>
+                {DECISIONS.map((d) => <button key={d} disabled={busy} onClick={() => post({ action: "round_decide", id: r.id, decision: d })}
+                  style={{ ...inp, cursor: "pointer", background: soft(d === "rework" ? "warn" : "pos", 14) }}>{DECISION_LABELS[d]}</button>)}
+              </>
+            : <button disabled={busy} onClick={() => post({ action: "round_decide", id: r.id, decision: null })} style={{ ...inp, cursor: "pointer" }}>Снять решение</button>}
+          <button disabled={busy} onClick={() => { if (confirm(`Удалить круг ${r.round_no}?`)) post({ action: "round_delete", id: r.id }); }}
+            style={{ ...inp, cursor: "pointer", color: C.neg, marginLeft: "auto" }}>Удалить круг</button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -172,10 +246,11 @@ export default function ProductionPlanPage({ cabinetId }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const [mode, setMode] = useState("production");
+  const [mode, setMode] = useState("all"); // 20.11.2026: по умолчанию «Общий» — в ячейках и производство, и приезд
   const [scale, setScale] = useState("week");
   const [f, setF] = useState({ q: "", supplier: "", source: "", done: false });
-  const [open, setOpen] = useState(() => new Set()); // развёрнутые товары (размеры)
+  const [open, setOpen] = useState(() => new Set()); // развёрнутые товары (заказы и партии плана)
+  const [openLots, setOpenLots] = useState(() => new Set()); // развёрнутые лоты (размеры): `${товар}|${лот}`
   const [modal, setModal] = useState(null);          // { kind: 'cell', … } | { kind: 'new' }
   const [nonce, setNonce] = useState(0);             // сброс формы после добавления
   const fileRef = useRef(null);
@@ -203,12 +278,31 @@ export default function ProductionPlanPage({ cabinetId }) {
     const q = f.q.trim().toLowerCase();
     return (data?.entries || []).filter((e) => {
       if (f.supplier && e.supplier !== f.supplier) return false;
-      if (f.source && e.source !== f.source) return false;
+      if (f.source && f.source !== "novelty" && e.source !== f.source) return false;
       if (!q) return true;
       return [e.groupLabel, e.label, e.variant, e.supplier, e.orderNo, e.note].some((v) => v != null && String(v).toLowerCase().includes(q));
     });
   }, [data, f]);
-  const grid = useMemo(() => buildPlanGrid(entries, { mode, scale, today: data?.today, showDone: f.done }), [entries, mode, scale, data, f.done]);
+  const noveltyBy = useMemo(() => new Map((data?.novelties || []).map((n) => [n.key, n])), [data]);
+  const badges = data?.badges || {};
+  // Строки новинок без заказов/партий — только когда фильтры их не исключают.
+  const shownNovelties = useMemo(() => {
+    const q = f.q.trim().toLowerCase();
+    if (f.supplier || (f.source && f.source !== "novelty")) return [];
+    return (data?.novelties || []).filter((n) => !q || n.label.toLowerCase().includes(q)).map((n) => ({ key: n.key, label: n.label }));
+  }, [data, f]);
+  const marksBy = useMemo(() => {
+    const m = new Map();
+    for (const n of data?.novelties || []) m.set(n.key, sampleMarks(n.rounds, { scale, today: data?.today, showDone: f.done }));
+    return m;
+  }, [data, scale, f.done]);
+  const extraCols = useMemo(() => {
+    const shown = shownNovelties.map((n) => marksBy.get(n.key) || {});
+    return { late: shown.some((x) => x.late), later: shown.some((x) => x.later) };
+  }, [shownNovelties, marksBy]);
+  const grid = useMemo(() => buildPlanGrid(entries, { mode, scale, today: data?.today, showDone: f.done, novelties: shownNovelties, extraCols }),
+    [entries, mode, scale, data, f.done, shownNovelties, extraCols]);
+  const shownGroups = f.source === "novelty" ? grid.groups.filter((g) => ["dev", "first_order"].includes(badges[g.key])) : grid.groups;
   const products = useMemo(() => knownProducts(data?.entries || []), [data]);
   // Шапка недельной сетки: месяцы над неделями.
   const monthSpans = useMemo(() => {
@@ -266,10 +360,12 @@ export default function ProductionPlanPage({ cabinetId }) {
   };
   const colTitle = (col) => (col.key === "late" ? "Просрочено" : col.key === "later" ? "Позже горизонта"
     : scale === "month" ? col.label : scale === "day" ? ddmmyy(col.from) : `неделя ${ddmm(col.from)}–${ddmm(col.to)}`);
-  const openCell = (g, s, col) => setModal({ kind: "cell", groupKey: g.key, label: g.label, supplier: g.suppliers[0] || "",
+  const openCell = (g, s, col, lot) => setModal({ kind: "cell", groupKey: g.key, label: g.label,
+    supplier: (lot ? lot.supplier : g.suppliers[0]) || "", lotKey: lot ? lot.key : null, lotTitle: lot ? lotName(lot) : null,
     sizeKey: s ? s.key : null, sizeVariant: s ? s.variant : null, colKey: col.key, colTitle: colTitle(col), date: colDate(col) });
-  const toggle = (key) => setOpen((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
-  const allOpen = grid.groups.length > 0 && grid.groups.every((g) => open.has(g.key));
+  const flip = (set) => (key) => set((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
+  const toggle = flip(setOpen), toggleLot = flip(setOpenLots);
+  const allOpen = shownGroups.length > 0 && shownGroups.every((g) => open.has(g.key));
 
   const tab = (cur, set, key, label) => (
     <button key={key} onClick={() => set(key)} style={{ ...inp, cursor: "pointer", border: `1px solid ${cur === key ? C.accent : C.line}`,
@@ -280,14 +376,18 @@ export default function ProductionPlanPage({ cabinetId }) {
     fontWeight: 500, fontSize: 12, ...(scale === "day" ? { padding: "5px 2px" } : {}),
     color: col.key === "late" ? C.neg : col.current ? C.ink : C.muted, background: col.current ? soft("accent", 14) : "transparent",
     borderLeft: `1px solid ${soft("line", 40)}` });
-  const cellTd = (cells, col, g, s) => {
-    const c = cells[col.key];
-    const clickable = canPlan || !!c;
+  const cellTd = (cells, col, g, s, lot, marks) => {
+    const c = cells?.[col.key];
+    const mk = marks?.[col.key];
+    const onlySamples = cells == null; // подстрока «Образцы» — клик открывает окно кругов
+    const clickable = onlySamples ? true : canPlan || !!c;
+    const onClick = onlySamples ? () => setModal({ kind: "samples", key: g.key }) : () => openCell(g, s, col, lot);
     return (
-      <td key={col.key} className={clickable ? "pp-cell" : undefined} onClick={clickable ? () => openCell(g, s, col) : undefined}
+      <td key={col.key} className={clickable ? "pp-cell" : undefined} onClick={clickable ? onClick : undefined}
         style={{ ...td, textAlign: "center", background: colBg(col), borderLeft: `1px solid ${soft("line", 40)}`,
           ...(scale === "day" ? { padding: "5px 1px" } : {}) }}>
-        {c && <CellChips c={c} late={col.key === "late"} mode={mode} />}
+        {mk && <SampleChips marks={mk} />}
+        {c && <CellChips c={c} late={col.key === "late"} mode={mode} lots={g.lots} />}
       </td>
     );
   };
@@ -301,7 +401,12 @@ export default function ProductionPlanPage({ cabinetId }) {
     return [
       <td key="qo" style={st}>{o.ordered ? nf0.format(o.ordered) : <span style={{ color: C.faint }}>—</span>}</td>,
       <td key="qp" style={{ ...st, color: o.planned ? C.accent2 : C.faint }}>{o.planned ? nf0.format(o.planned) : "—"}</td>,
-      <td key="qt" style={{ ...st, borderRight: `1px solid ${C.line}` }}><b>{nf0.format(o.total)}</b></td>,
+      <td key="qt" style={st}>{o.total || !o.away ? <b>{nf0.format(o.total)}</b> : null}
+        {o.away > 0 && <span title="уже произведено, ещё не приехало — в этом виде без цифр в ячейках; смотрите «Поставки» или «Общий»"
+          style={{ color: C.muted, marginLeft: o.total ? 4 : 0 }}>{o.total ? "+" : ""}✓{nf0.format(o.away)} едет</span>}</td>,
+      <td key="qa" title={o.arrivalDefault ? `расчётная дата: производство + ${DELIVERY_DAYS_DEFAULT} дн` : o.arrivalDone ? "уже приехало" : ""}
+        style={{ ...st, borderRight: `1px solid ${C.line}`, color: !o.arrival || o.arrivalDone ? C.muted : o.arrival < grid.today ? C.neg : C.ink,
+          fontStyle: o.arrivalDefault ? "italic" : "normal" }}>{arrivalText(o)}</td>,
     ];
   };
 
@@ -325,11 +430,13 @@ export default function ProductionPlanPage({ cabinetId }) {
     );
   };
 
+  const sModal = modal?.kind === "samples" ? noveltyBy.get(modal.key) || null : null;
   // Окно ячейки берёт записи из текущей сетки — после сохранения видно новое состояние.
   const m = modal?.kind === "cell" ? modal : null;
   const mGroup = m ? grid.groups.find((g) => g.key === m.groupKey) : null;
-  const mRow = mGroup ? (m.sizeKey == null ? mGroup : mGroup.sizes.find((s) => s.key === m.sizeKey)) : null;
-  const mEntries = mRow?.cells[m.colKey]?.entries || [];
+  const mBase = mGroup && m.lotKey ? mGroup.lots.find((l) => l.key === m.lotKey) : mGroup;
+  const mRow = mBase ? (m.sizeKey == null ? mBase : mBase.sizes.find((s) => s.key === m.sizeKey)) : null;
+  const mEntries = (mRow?.cells[m.colKey]?.entries || []).filter((e) => !m.lotKey || lotKeyOf(e) === m.lotKey);
   const mOrders = mEntries.filter((e) => e.source === "order"), mPlans = mEntries.filter((e) => e.source === "plan");
   const dateInit = (date) => (mode === "delivery" ? { prod: "", delivery: date } : { prod: date, delivery: "" });
   const twoRows = scale !== "month"; // дни и недели — месяцы строкой выше
@@ -359,13 +466,14 @@ export default function ProductionPlanPage({ cabinetId }) {
           <option value="">Заказано и план</option>
           <option value="order">Только заказанное</option>
           <option value="plan">Только план</option>
+          <option value="novelty">Новинки</option>
         </select>
         <label style={{ fontSize: 13, color: C.muted, display: "flex", gap: 4, alignItems: "center" }}>
           <input type="checkbox" checked={f.done} onChange={(e) => setF({ ...f, done: e.target.checked })} />
           показывать {doneWord}
         </label>
-        <button onClick={() => setOpen(allOpen ? new Set() : new Set(grid.groups.map((g) => g.key)))} style={{ ...inp, cursor: "pointer" }}>
-          {allOpen ? "Свернуть размеры" : "Развернуть размеры"}
+        <button onClick={() => setOpen(allOpen ? new Set() : new Set(shownGroups.map((g) => g.key)))} style={{ ...inp, cursor: "pointer" }}>
+          {allOpen ? "Свернуть заказы" : "Развернуть заказы"}
         </button>
         {canPlan && <button onClick={() => { setNonce((n) => n + 1); setModal({ kind: "new" }); }}
           style={{ ...inp, cursor: "pointer", marginLeft: "auto", background: soft("accent", 18), borderColor: C.accent }}>+ Партия в план</button>}
@@ -379,17 +487,14 @@ export default function ProductionPlanPage({ cabinetId }) {
           {mode === "production" ? "уже произведено" : "уже приехало"} (скрыто): {nf0.format(grid.hidden.done)} шт</span>}
         {!f.done && mode === "all" && (grid.hidden.byKind.production > 0 || grid.hidden.byKind.delivery > 0) && <span style={{ color: C.muted }}>
           скрыто: произведено {nf0.format(grid.hidden.byKind.production)} шт, приехало {nf0.format(grid.hidden.byKind.delivery)} шт</span>}
-        {mode === "all"
-          ? <span style={{ color: C.muted, marginLeft: "auto", fontSize: 12 }}>
-              <span style={{ ...pill, color: C.ink, background: soft(PLAN_KIND_TONE.production, 30) }}>120</span> производство
-              <span style={{ ...pill, color: C.ink, background: soft(PLAN_KIND_TONE.delivery, 30), marginLeft: 10 }}>120</span> поставка
-              <span style={{ ...pill, padding: "0 5px", border: `1px dashed ${C.muted}`, marginLeft: 10 }}>120</span> план, ещё не заказано
-              <span style={{ marginLeft: 10 }} title="Одни и те же штуки стоят и на дате производства, и на дате приезда">· сумма по дням больше «Всего» — это два события</span>
-            </span>
-          : <span style={{ color: C.muted, marginLeft: "auto", fontSize: 12 }}>
-              <span style={{ ...pill, background: soft("blue", 26) }}>120</span> заказано (цвет — статус)
-              <span style={{ ...pill, padding: "0 5px", border: `1px dashed ${C.accent2}`, marginLeft: 10 }}>120</span> план, ещё не заказано
-            </span>}
+        <span style={{ color: C.muted, marginLeft: "auto", fontSize: 12 }}>
+          <span style={{ ...pill, padding: "0 5px", background: `${LOT_COLORS[0]}38`, border: `1px solid ${LOT_COLORS[0]}`, color: C.ink }}>120</span>
+          <span style={{ ...pill, padding: "0 5px", background: `${LOT_COLORS[1]}38`, border: `1px solid ${LOT_COLORS[1]}`, color: C.ink }}>40</span> заказы (цвет — заказ)
+          <span style={{ ...pill, padding: "0 5px", background: C.surface, border: `1px dashed ${C.muted}`, color: C.ink, marginLeft: 10 }}>120</span> план, ещё не заказано
+          <span style={{ ...pill, padding: "0 5px", border: `1px solid ${C.neg}`, color: C.ink, marginLeft: 10 }}>60</span> просрочено
+          {mode === "all" && <span style={{ marginLeft: 10 }} title="Одни и те же штуки стоят и на дате производства, и на дате приезда">
+            🏭 производство · 🚚 приезд · сумма по дням больше «Всего» — это два события</span>}
+        </span>
       </div>
 
       {err && <div style={{ color: C.neg, marginBottom: 10 }}>Ошибка: {err}</div>}
@@ -404,7 +509,9 @@ export default function ProductionPlanPage({ cabinetId }) {
                 <th rowSpan={twoRows ? 2 : 1} style={{ ...td, ...stickyName, textAlign: "left", color: C.muted, fontWeight: 500 }}>Артикул</th>
                 <th rowSpan={twoRows ? 2 : 1} style={qtyTh} title="Из «Заказов»">Заказано</th>
                 <th rowSpan={twoRows ? 2 : 1} style={qtyTh} title="Вписано в план руками, ещё не заказано">План</th>
-                <th rowSpan={twoRows ? 2 : 1} style={{ ...qtyTh, borderRight: `1px solid ${C.line}` }}>Всего, шт</th>
+                <th rowSpan={twoRows ? 2 : 1} style={qtyTh}>Всего, шт</th>
+                <th rowSpan={twoRows ? 2 : 1} style={{ ...qtyTh, borderRight: `1px solid ${C.line}` }}
+                  title="Ближайший приезд на склад того, что ещё не приехало; ≈ — расчётная дата">Приезд ≈</th>
                 {twoRows
                   ? <>
                       {grid.columns[0]?.key === "late" && <th rowSpan={2} style={colTh(grid.columns[0])}>Просрочено</th>}
@@ -422,40 +529,88 @@ export default function ProductionPlanPage({ cabinetId }) {
               )}
             </thead>
             <tbody>
-              {grid.groups.length === 0 && (
-                <tr><td colSpan={5 + grid.columns.length} style={{ ...td, padding: 28, color: C.muted, textAlign: "center" }}>
+              {shownGroups.length === 0 && (
+                <tr><td colSpan={6 + grid.columns.length} style={{ ...td, padding: 28, color: C.muted, textAlign: "center" }}>
                   {(data.entries || []).length === 0
                     ? "В плане пока пусто: нет ни заказов, ни вписанных партий. Нажмите «+ Партия в план»."
                     : "По этим фильтрам ничего нет." + (!f.done && grid.hidden.done > 0 ? " Всё уже выполнено — включите показ выполненного." : "")}
                 </td></tr>
               )}
-              {grid.groups.map((g) => {
-                const hasSizes = g.sizes.length > 1 || (g.sizes[0] && g.sizes[0].variant);
-                const isOpen = hasSizes && open.has(g.key);
-                return [
+              {shownGroups.map((g) => {
+                const isOpen = open.has(g.key);
+                const nov = noveltyBy.get(g.key);
+                const nOrders = g.lots.filter((l) => l.source === "order").length, nPlans = g.lots.length - nOrders;
+                const rows = [
                   <tr key={g.key} style={{ borderTop: `1px solid ${C.line}` }}>
                     <td style={{ ...td, ...stickyPhoto }}>{photoCell(g)}</td>
                     <td style={{ ...td, ...stickyName }}>
-                      <div onClick={hasSizes ? () => toggle(g.key) : undefined} title={g.label}
-                        style={{ cursor: hasSizes ? "pointer" : "default", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {hasSizes && <span style={{ color: C.muted, marginRight: 4 }}>{isOpen ? "▾" : "▸"}</span>}{g.label}
+                      <div onClick={() => toggle(g.key)} title={g.label}
+                        style={{ cursor: "pointer", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <span style={{ color: C.muted, marginRight: 4 }}>{isOpen ? "▾" : "▸"}</span>{g.label}
                       </div>
-                      <div style={{ color: C.muted, fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {[g.suppliers.join(", "), hasSizes ? `размеров: ${g.sizes.length}` : null].filter(Boolean).join(" · ") || " "}
+                      <div style={{ color: C.muted, fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", display: "flex", gap: 3, alignItems: "center" }}>
+                        <BadgePill badge={badges[g.key]} stage={nov?.stage} />
+                        {g.lots.filter((l) => l.source === "order").map((l) => <span key={l.key} style={{ width: 8, height: 8, borderRadius: 4, background: l.color, flex: "none" }} />)}
+                        <span>{[nOrders ? `заказов: ${nOrders}` : null, nPlans ? `в плане: ${nPlans}` : null, g.suppliers.join(", ")].filter(Boolean).join(" · ") || " "}</span>
                       </div>
                     </td>
                     {qtyCells(g)}
-                    {grid.columns.map((c) => cellTd(g.cells, c, g, null))}
+                    {grid.columns.map((c) => cellTd(g.cells, c, g, null, null, marksBy.get(g.key)))}
                   </tr>,
-                  ...(isOpen ? g.sizes.map((s) => (
-                    <tr key={`${g.key}|${s.key}`} style={{ borderTop: `1px solid ${soft("line", 45)}`, color: C.ink }}>
-                      <td style={{ ...td, ...stickyPhoto }} />
-                      <td style={{ ...td, ...stickyName, paddingLeft: 22, fontSize: 12 }}>{s.variant || "без размера"}</td>
-                      {qtyCells(s, true)}
-                      {grid.columns.map((c) => cellTd(s.cells, c, g, s))}
-                    </tr>
-                  )) : []),
                 ];
+                if (!isOpen) return rows;
+                if (nov) {
+                  const decided = nov.rounds.filter((r) => r.decision).length;
+                  rows.push(
+                    <tr key={`${g.key}|samples`} style={{ borderTop: `1px solid ${soft("line", 45)}` }}>
+                      <td style={{ ...td, ...stickyPhoto }} />
+                      <td style={{ ...td, ...stickyName, paddingLeft: 30, fontSize: 12, cursor: "pointer" }} onClick={() => setModal({ kind: "samples", key: g.key })}>
+                        <span style={{ fontWeight: 600 }}>Образцы</span>
+                        <span style={{ color: C.muted }}> · кругов: {nov.rounds.length}{nov.rounds.some((r) => !r.sew_due && !r.arrive_due && !r.sew_done && !r.arrive_done && !r.decision) ? " · даты не заданы" : ""}{decided ? ` · решений: ${decided}` : ""}</span>
+                      </td>
+                      <td colSpan={4} style={{ ...td, color: C.muted, fontSize: 12, borderRight: `1px solid ${C.line}` }}>{STAGE_LABELS[nov.stage.state]}</td>
+                      {grid.columns.map((c) => cellTd(null, c, g, null, null, marksBy.get(g.key)))}
+                    </tr>,
+                  );
+                }
+                for (const l of g.lots) {
+                  const lk = `${g.key}|${l.key}`;
+                  const hasSizes = l.sizes.length > 1 || (l.sizes[0] && l.sizes[0].variant);
+                  const lotOpen = hasSizes && openLots.has(lk);
+                  const plan = l.source === "plan";
+                  rows.push(
+                    <tr key={lk} style={{ borderTop: `1px solid ${soft("line", 45)}` }}>
+                      <td style={{ ...td, ...stickyPhoto }} />
+                      <td style={{ ...td, ...stickyName, paddingLeft: 16, fontSize: 12 }}>
+                        <div onClick={hasSizes ? () => toggleLot(lk) : undefined} title={[lotName(l), l.supplier, l.orderDt ? `от ${ddmmyy(l.orderDt)}` : null].filter(Boolean).join(" · ")}
+                          style={{ cursor: hasSizes ? "pointer" : "default", display: "flex", gap: 5, alignItems: "center", overflow: "hidden", whiteSpace: "nowrap" }}>
+                          <span style={{ color: C.muted, width: 9, flex: "none" }}>{hasSizes ? (lotOpen ? "▾" : "▸") : ""}</span>
+                          <span style={{ width: 10, height: 10, borderRadius: 3, flex: "none", boxSizing: "border-box",
+                            ...(plan ? { border: `1px dashed ${C.muted}`, background: C.surface } : { background: l.color }) }} />
+                          {plan
+                            ? <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{lotName(l)}</span>
+                            : <a href={`/cabinets/${cabinetId}/fin-purchases/${l.orderId}`} onClick={(e) => e.stopPropagation()}
+                                style={{ color: C.ink, textDecoration: "none", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                {lotName(l)}{l.orderDt ? <span style={{ color: C.muted }}> от {ddmm(l.orderDt)}</span> : null}</a>}
+                          {l.supplier && g.suppliers.length > 1 && <span style={{ color: C.muted, overflow: "hidden", textOverflow: "ellipsis" }}>· {l.supplier}</span>}
+                        </div>
+                      </td>
+                      {qtyCells(l, true)}
+                      {grid.columns.map((c) => cellTd(l.cells, c, g, null, l))}
+                    </tr>,
+                  );
+                  if (lotOpen) for (const sz of l.sizes) {
+                    rows.push(
+                      <tr key={`${lk}|${sz.key}`} style={{ borderTop: `1px solid ${soft("line", 30)}`, color: C.ink }}>
+                        <td style={{ ...td, ...stickyPhoto }} />
+                        <td style={{ ...td, ...stickyName, paddingLeft: 46, fontSize: 12, color: C.muted }}>{sz.variant || "без размера"}</td>
+                        {qtyCells(sz, true)}
+                        {grid.columns.map((c) => cellTd(sz.cells, c, g, sz, l))}
+                      </tr>,
+                    );
+                  }
+                }
+                return rows;
               })}
             </tbody>
             {grid.groups.length > 0 && (
@@ -469,8 +624,8 @@ export default function ProductionPlanPage({ cabinetId }) {
                       color: c.key === "late" ? C.neg : C.ink, borderLeft: `1px solid ${soft("line", 40)}` }}>
                       {!grid.totals.cells[c.key] ? "" : mode === "all"
                         ? PLAN_KINDS.filter((k) => grid.totals.cells[c.key].kinds[k]).map((k) => (
-                            <div key={k} title={PLAN_KIND_LABELS[k]} style={{ color: c.key === "late" ? C.neg : C[PLAN_KIND_TONE[k]] }}>
-                              {nf0.format(grid.totals.cells[c.key].kinds[k].qty)}</div>))
+                            <div key={k} title={PLAN_KIND_LABELS[k]} style={{ color: c.key === "late" ? C.neg : C.ink, whiteSpace: "nowrap" }}>
+                              <span style={{ fontSize: 10 }}>{KIND_ICON[k]}</span>{nf0.format(grid.totals.cells[c.key].kinds[k].qty)}</div>))
                         : nf0.format(grid.totals.cells[c.key].qty)}
                     </td>
                   ))}
@@ -481,7 +636,36 @@ export default function ProductionPlanPage({ cabinetId }) {
         </div>
       )}
 
-      {modal && (
+      {sModal && (
+        <div onClick={() => setModal(null)} style={{ position: "fixed", inset: 0, background: soft("bg", 70), zIndex: 50, display: "flex",
+          alignItems: "flex-start", justifyContent: "center", padding: "8vh 16px 16px" }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 12, padding: 18,
+            width: "100%", maxWidth: 820, maxHeight: "84vh", overflowY: "auto", boxSizing: "border-box" }}>
+            <div style={{ display: "flex", alignItems: "flex-start", gap: 12, marginBottom: 6 }}>
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 16, fontWeight: 600 }}>{sModal.label} · образцы</div>
+                <div style={{ color: C.muted, fontSize: 12 }}>
+                  <BadgePill badge={badges[sModal.key]} stage={sModal.stage} /> Пошив → образец приезжает → решение. «Доработка» открывает следующий круг;
+                  «Заказ» и «Мелкие правки → заказ» заканчивают разработку (сам заказ заводится в «Закупках»).
+                </div>
+              </div>
+              <button onClick={() => setModal(null)} style={{ ...inp, cursor: "pointer" }}>Закрыть</button>
+            </div>
+            {sModal.rounds.length === 0 && <div style={{ color: C.muted, fontSize: 13, padding: "8px 0" }}>Кругов пока нет.</div>}
+            {sModal.rounds.map((r, i) => (
+              <RoundRow key={`${r.id}:${r.sew_due}:${r.sew_done}:${r.arrive_due}:${r.arrive_done}:${r.note}:${r.decision}`} r={r}
+                last={i === sModal.rounds.length - 1} canEdit={canPlan} busy={busy} post={post} />
+            ))}
+            {canPlan && (sModal.rounds.length === 0 || sModal.rounds[sModal.rounds.length - 1].decision === "rework") && (
+              <button disabled={busy} onClick={() => post({ action: "round_create", article_id: sModal.id })}
+                style={{ ...inp, cursor: "pointer", marginTop: 10, background: soft("accent", 18), borderColor: C.accent }}>+ Круг образца</button>
+            )}
+            {!canPlan && <div style={{ color: C.muted, fontSize: 12, marginTop: 8 }}>Этапы новинок ведёт владелец.</div>}
+          </div>
+        </div>
+      )}
+
+      {modal && modal.kind !== "samples" && (
         <div onClick={() => setModal(null)} style={{ position: "fixed", inset: 0, background: soft("bg", 70), zIndex: 50, display: "flex",
           alignItems: "flex-start", justifyContent: "center", padding: "8vh 16px 16px" }}>
           <div onClick={(e) => e.stopPropagation()} style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 12, padding: 18,
@@ -489,7 +673,7 @@ export default function ProductionPlanPage({ cabinetId }) {
             <div style={{ display: "flex", alignItems: "flex-start", gap: 12, marginBottom: 10 }}>
               <div style={{ flex: 1 }}>
                 <div style={{ fontSize: 16, fontWeight: 600 }}>
-                  {m ? `${m.label}${m.sizeKey != null ? ` · ${m.sizeVariant || "без размера"}` : ""}` : "Новая партия в план"}
+                  {m ? `${m.label}${m.lotTitle ? ` · ${m.lotTitle}` : ""}${m.sizeKey != null ? ` · ${m.sizeVariant || "без размера"}` : ""}` : "Новая партия в план"}
                 </div>
                 {m && <div style={{ color: C.muted, fontSize: 12 }}>{PLAN_MODE_LABELS[mode]} · {m.colTitle}</div>}
               </div>
