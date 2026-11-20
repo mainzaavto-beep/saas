@@ -4,7 +4,7 @@
 // Спрос — план продаж, остаток — МП + свой склад + ФФ «пришло − ушло на МП», уже заказанное и партии плана — поступления.
 // Кнопка «В план» (только владелец) ставит партии по размерам ячейки в «Производственный план». Расчёт — lib/orderPlan.js,
 // данные — роут order-plan. Параметры — в URL и localStorage, сервер их не хранит.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { C, soft } from "@/lib/palette.js";
 
 const FONT = "system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
@@ -54,21 +54,39 @@ export default function OrderPlanPage({ cabinetId }) {
 
   useEffect(() => { setPrefs(readPrefs()); }, []);
 
+  // Ответы могут прийти не по порядку: учитываем только последний запрос (счётчик + отмена предыдущего).
+  const seq = useRef(0);
+  const ctrl = useRef(null);
   const load = useCallback(async () => {
     if (!prefs) return;
+    const my = ++seq.current;
+    if (ctrl.current) ctrl.current.abort();
+    const ac = new AbortController();
+    ctrl.current = ac;
     try {
       const qs = new URLSearchParams();
       for (const k of KEYS) if (prefs[k]) qs.set(k, prefs[k]);
-      const r = await fetch(`/api/cabinets/${cabinetId}/order-plan?${qs}`, { cache: "no-store" });
+      const r = await fetch(`/api/cabinets/${cabinetId}/order-plan?${qs}`, { cache: "no-store", signal: ac.signal });
       const j = await r.json();
+      if (my !== seq.current) return;
       if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
       setData(j); setErr("");
     } catch (e) {
+      if (e?.name === "AbortError" || my !== seq.current) return; // устаревший запрос отменён — не ошибка
       console.error("order-plan load", e);
       setErr(String(e.message || e));
     }
   }, [cabinetId, prefs]);
-  useEffect(() => { load(); }, [load]);
+  // Поля параметров меняют prefs на каждое нажатие — запрос через 400 мс тишины (первый — сразу).
+  const loadedOnce = useRef(false);
+  useEffect(() => {
+    if (!prefs) return undefined;
+    const delay = loadedOnce.current ? 400 : 0;
+    loadedOnce.current = true;
+    const t = setTimeout(() => { load(); }, delay);
+    return () => clearTimeout(t);
+  }, [load, prefs]);
+  useEffect(() => () => { if (ctrl.current) ctrl.current.abort(); }, []);
 
   const setParam = (k, v) => {
     const next = { ...prefs, [k]: v };
@@ -145,9 +163,9 @@ export default function OrderPlanPage({ cabinetId }) {
 
       {data && (
         <>
-          {deficits.map((r) => warnBox("neg", <span>⚠ <b>{r.code}</b>: дефицит{r.deficit.until ? ` до ${ddmm(r.deficit.until)}` : ""} —{" "}
+          {deficits.map((r) => warnBox("neg", <span>⚠ <b>{r.code}</b>: дефицит {ddmm(r.deficit.from)}–{ddmm(r.deficit.to)}:{" "}
             {nf0.format(r.deficit.qty)} шт (новым заказом не успеть)</span>, r.articleId))}
-          {dups.length > 0 && warnBox("warn", <>Возможно задвоено (партия плана и заказ приезжают в пределах 14 дн): {dups.map((r) => r.code).join(", ")} —
+          {dups.length > 0 && warnBox("warn", <>Возможно задвоено (партия плана и заказ приезжают ближе {Math.ceil((data.params?.cadence || 14) / 2)} дн): {dups.map((r) => r.code).join(", ")} —
             партию заказали? Уберите её из производственного плана.</>)}
           {noCards.length > 0 && warnBox("warn", <>Нет карточек WB/Ozon: {noCards.map((r) => r.code).join(", ")} — остаток на маркетплейсах не
             учтён. Привяжите карточки в «Справочнике артикулов».</>)}

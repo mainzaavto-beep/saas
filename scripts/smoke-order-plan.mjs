@@ -78,10 +78,42 @@ try {
   // Одна цифра: «заказано/в плане» = неприехавшие записи «Производственного плана» по модели (заказы + партии плана;
   // смоук production-plan сверяет заказанное с «Товарами в закупке»).
   const pp = await api(own, 'production-plan');
-  const incOf = (id) => (pp.data.entries || []).filter((e) => e.groupKey === `a:${id}` && !e.deliveryDone && e.deliveryDt)
+  // Поступление = всё, что не принято (прибывшее без приёмки — тоже), кроме черновиков заказов.
+  const incOf = (id) => (pp.data.entries || []).filter((e) => e.groupKey === `a:${id}` && e.deliveryDt && e.status !== 'draft'
+      && !(e.source === 'order' && e.status === 'accepted') && !(e.source === 'plan' && e.deliveryDone))
     .reduce((s, e) => s + Number(e.qty || 0), 0);
   const badInc = d0.rows.filter((r) => r.incomingTotal !== incOf(r.articleId)).map((r) => ({ code: r.code, plan: r.incomingTotal, pp: incOf(r.articleId) }));
   check('«заказано/в плане» = записи производственного плана по модели', pp.status === 200 && badInc.length === 0, badInc);
+
+  // Остаток модели: часть МП = Σ «доступно» её карточек WB/Ozon, как на «Потребности» (loadStockSources: WB quantity
+  // + в пути от клиента, Ozon fbo_present − fbo_reserved, отрицательное → 0 по каждому SKU); stockNow = МП + ФФ + новое ФФ.
+  {
+    const { withTenant } = await import('../lib/db.js');
+    const { loadStockSources } = await import('../lib/purchaseNeedData.js');
+    const src = await withTenant(CAB, () => loadStockSources());
+    const wb = new Map(src.wbStock.map((x) => [Number(x.sku_key), Math.max(0, Number(x.available) || 0) + (Number(x.in_way_from) || 0)]));
+    const oz = new Map(src.ozStock.map((x) => [Number(x.sku_key), Math.max(0, Number(x.available) || 0)]));
+    const links = (await admin.query(
+      `SELECT k.supplier_article_id AS aid, k.platform, k.nm_id, k.product_id FROM tenant.supplier_article_links k
+         JOIN tenant.supplier_articles sa ON sa.cabinet_id = k.cabinet_id AND sa.id = k.supplier_article_id AND sa.deleted_at IS NULL
+        WHERE k.cabinet_id = $1`, [CAB])).rows;
+    const linked = d0.rows.filter((r) => links.some((l) => Number(l.aid) === r.articleId));
+    if (!linked.length) {
+      console.log('NOTE  остаток = Σ карточек: у моделей плана пока нет привязанных карточек WB/Ozon — сверка пропущена');
+    } else {
+      const bad = [];
+      for (const r of linked) {
+        const mine = links.filter((l) => Number(l.aid) === r.articleId);
+        const wbIds = [...new Set(mine.filter((l) => l.nm_id != null).map((l) => Number(l.nm_id)))];
+        const ozIds = [...new Set(mine.filter((l) => l.product_id != null).map((l) => Number(l.product_id)))];
+        const exp = wbIds.reduce((s, i) => s + (wb.get(i) || 0), 0) + ozIds.reduce((s, i) => s + (oz.get(i) || 0), 0);
+        const ffNew = Math.max(0, (r.ffNew?.arrived || 0) - (r.ffNew?.toMp || 0));
+        const mpPart = r.stockNow - (r.stockFf || 0) - ffNew;
+        if (r.stockMp !== exp || mpPart !== exp) bad.push({ code: r.code, stockNow: r.stockNow, stockMp: r.stockMp, stockFf: r.stockFf, ffNew, exp });
+      }
+      check(`остаток модели (без ФФ) = Σ «доступно» её карточек, как на «Потребности» (${linked.length} моделей с карточками)`, bad.length === 0, bad);
+    }
+  }
 
   // ── Кнопка «В план» ───────────────────────────────────────────────────────
   let target = null;
