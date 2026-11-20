@@ -54,11 +54,10 @@ const COVERED = {
   additional_payment: [],
 };
 // Известные открытые вопросы (решение владельца не принято) — WARN, не FAIL.
-const KNOWN_OPEN = {
-  additional_payment: {
-    'Корректировка': 'разовая проводка WB 21.07.2026 (−1 103 017,55 ₽), не связана с продажами — ждёт решения владельца',
-  },
-};
+const KNOWN_OPEN = {};
+// Строки, исключённые решением владельца отовсюду (19.11.2026: «Выплата по Программе сотрудничества» —
+// компенсация WB за прошлый год). Условие = WB_EXCLUDED_ROW_SQL в lib/wbMetrics.js.
+const EXCLUDED_SQL = "(supplier_oper_name = 'Корректировка' AND bonus_type_name LIKE '%Программе сотрудничества%')";
 
 const pool = new pg.Pool(readonlyPgConfig());
 let failures = 0;
@@ -75,8 +74,13 @@ try {
   const fields = Object.keys(COVERED);
   const sums = await q(
     `SELECT supplier_oper_name AS op, ${fields.map((f) => `SUM(ABS(COALESCE(${f},0))) AS "${f}"`).join(', ')}
-     FROM tenant.wb_finance_report WHERE cabinet_id = $1 GROUP BY 1 ORDER BY 1`
+     FROM tenant.wb_finance_report WHERE cabinet_id = $1 AND NOT ${EXCLUDED_SQL} GROUP BY 1 ORDER BY 1`
   );
+  const [ex] = await q(
+    `SELECT count(*) AS n, COALESCE(SUM(additional_payment),0) AS s FROM tenant.wb_finance_report
+     WHERE cabinet_id = $1 AND ${EXCLUDED_SQL}`
+  );
+  console.log(`  ℹ️ исключено решением владельца (компенсация WB за прошлый год): ${ex.n} строк, ${fmt(ex.s)} ₽`);
   const uncovered = [];
   for (const r of sums) {
     const op = r.op || '(пусто)';
