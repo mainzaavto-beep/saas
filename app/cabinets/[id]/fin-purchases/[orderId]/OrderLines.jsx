@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import CatalogPicker from "./CatalogPicker";
 import ModelPicker from "./ModelPicker";
 import { inp, btn } from "./styles";
-import { lineDates, articleMatcher, normLabel, PROD_DAYS_DEFAULT, DELIVERY_DAYS_DEFAULT } from "@/lib/purchaseItems.js";
+import { lineDates, articleMatcher, normLabel, PROD_DAYS_DEFAULT, DELIVERY_DAYS_DEFAULT, LINE_STAGES, autoStage, ITEM_STATUS_LABELS, ITEM_STATUS_TONE } from "@/lib/purchaseItems.js";
 
 const nf0 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
 const nf2 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
@@ -78,6 +78,23 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit, isOwner 
         post("line_update", { id: l.id, [k]: v });
       }} />
   );
+  // Этап неотправленного остатка (как на «Товарах в закупке»): пусто = по статусу заказа.
+  const auto = autoStage(d.order.status);
+  const stageCell = (l, c) => {
+    const rest = (Number(l.qty) || 0) - (c.shipped || 0);
+    if (rest <= 0) return <span style={{ color: C.muted, fontSize: 12 }}>всё отправлено</span>;
+    if (!auto) return <span style={{ color: C.muted, fontSize: 12 }}>заказ закрыт</span>;
+    const cur = LINE_STAGES.includes(l.stage) ? l.stage : auto;
+    const sel = (
+      <select value={LINE_STAGES.includes(l.stage) ? l.stage : ""} disabled={!canEdit || busy}
+        onChange={(e) => post("line_update", { id: l.id, stage: e.target.value || null })}
+        style={{ ...inp, padding: "3px 6px", fontSize: 12, background: soft(ITEM_STATUS_TONE[cur] || "muted", 20) }}>
+        <option value="">{ITEM_STATUS_LABELS[auto] || "—"} (по заказу)</option>
+        {LINE_STAGES.map((st) => <option key={st} value={st}>{ITEM_STATUS_LABELS[st]}</option>)}
+      </select>
+    );
+    return <span style={{ whiteSpace: "nowrap" }}>{sel}{c.shipped > 0 && <span style={{ fontSize: 11, color: C.muted }}> · {rest} шт</span>}</span>;
+  };
   async function bulkDates() {
     if (!bulk.prod_dt && !bulk.delivery_dt) return;
     if (!confirm(`Поставить эти даты всем позициям заказа (${d.lines.length})? Даты, введённые у отдельных позиций, заменятся.`)) return;
@@ -109,6 +126,7 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit, isOwner 
           <th style={{ padding: 6 }}>Товар</th><th style={{ padding: 6 }}>Вариант</th>
           <th style={{ padding: 6, textAlign: "right" }}>Кол-во</th><th style={{ padding: 6, textAlign: "right" }}>Цена ¥</th>
           <th style={{ padding: 6, textAlign: "right" }}>Вес ед., кг</th>
+          <th style={{ padding: 6 }} title="Этап ещё не отправленных штук (отправленные — в блоке «Отправки»)">Этап</th>
           <th style={{ padding: 6 }} title="Ориентировочный срок окончания производства">Произв. до</th>
           <th style={{ padding: 6 }} title="Примерная дата доставки">Доставка ≈</th>
           <th style={{ padding: 6, textAlign: "right" }}>Сумма ¥</th>
@@ -145,6 +163,7 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit, isOwner 
                 <td style={{ padding: 6, textAlign: "right" }}>{cell(l, "qty", 70, "number")}</td>
                 <td style={{ padding: 6, textAlign: "right" }}>{canLine ? cell(l, "price_cny", 80) : nf2.format(l.price_cny || 0)}</td>
                 <td style={{ padding: 6, textAlign: "right" }}>{cell(l, "weight_kg", 70)}</td>
+                <td style={{ padding: 6 }}>{stageCell(l, c)}</td>
                 <td style={{ padding: 6 }}>{dateCell(l, "prod_dt", dt.prodDt, dt.prodDefault)}</td>
                 <td style={{ padding: 6 }}>{dateCell(l, "delivery_dt", dt.deliveryDt, dt.deliveryDefault)}</td>
                 <td style={{ padding: 6, textAlign: "right" }}>{nf2.format(c.sumCny || 0)}</td>
@@ -188,7 +207,7 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit, isOwner 
               <td style={{ padding: 6, textAlign: "right" }}><input type="number" value={add.qty} onChange={(e) => setAdd({ ...add, qty: e.target.value })} style={{ ...inp, width: 70 }} /></td>
               <td style={{ padding: 6, textAlign: "right" }}><input value={add.price_cny} onChange={(e) => setAdd({ ...add, price_cny: e.target.value })} style={{ ...inp, width: 80 }} /></td>
               <td style={{ padding: 6, textAlign: "right" }}><input value={add.weight_kg} onChange={(e) => setAdd({ ...add, weight_kg: e.target.value })} style={{ ...inp, width: 70 }} /></td>
-              <td colSpan={6} style={{ padding: 6 }}><button style={{ ...btn, borderColor: C.accent }} disabled={busy} onClick={addLine}>+ Позиция</button></td>
+              <td colSpan={7} style={{ padding: 6 }}><button style={{ ...btn, borderColor: C.accent }} disabled={busy} onClick={addLine}>+ Позиция</button></td>
             </tr>
           )}
         </tbody>

@@ -16,15 +16,81 @@ export default function OrderShipments({ d, post, busy, canEdit }) {
       <h2 style={{ fontSize: 16, margin: "0 0 8px" }}>Отправки</h2>
       {d.shipments.map((s) => (
         <Shipment key={s.id} s={s} c={calcBy.get(Number(s.id))} sl={d.shipmentLines.filter((x) => Number(x.shipment_id) === Number(s.id))}
-          lineBy={lineBy} post={post} busy={busy} canEdit={canEdit} />
+          lineBy={lineBy} post={post} busy={busy} canEdit={canEdit} rest={remainders(d)} />
       ))}
-      {canEdit && <button style={{ ...btn, borderColor: C.accent }} disabled={busy}
-        onClick={() => post("ship_add", {})}>+ Отправка (всё неотправленное)</button>}
+      {canEdit && <NewShipment d={d} post={post} busy={busy} />}
     </section>
   );
 }
 
-function Shipment({ s, c, sl, lineBy, post, busy, canEdit }) {
+// Сколько штук позиции ещё не попало ни в одну отправку.
+function remainders(d) {
+  const used = new Map();
+  for (const x of d.shipmentLines) used.set(Number(x.line_id), (used.get(Number(x.line_id)) || 0) + Number(x.qty_shipped));
+  return d.lines.map((l) => ({ l, rest: Number(l.qty) - (used.get(Number(l.id)) || 0) })).filter((x) => x.rest > 0);
+}
+
+// Новая отправка: отмечаем, какие позиции и сколько штук поставщик отправляет сейчас.
+function NewShipment({ d, post, busy }) {
+  const rest = remainders(d);
+  const [open, setOpen] = useState(false);
+  const [sel, setSel] = useState({}); // line_id → кол-во строкой ("" = не выбрана)
+  if (!rest.length) return <div style={{ fontSize: 12, color: C.muted }}>Все позиции уже в отправках.</div>;
+  const chosen = rest.map(({ l, rest: r }) => ({ line_id: Number(l.id), q: sel[l.id], r }))
+    .filter((x) => x.q !== undefined && x.q !== "" && Number(x.q) > 0);
+  const bad = chosen.find((x) => !Number.isInteger(Number(x.q)) || Number(x.q) > x.r);
+  async function create() {
+    if (await post("ship_add", { lines: chosen.map((x) => ({ line_id: x.line_id, qty_shipped: Number(x.q) })) })) { setSel({}); setOpen(false); }
+  }
+  if (!open) return (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+      <button style={{ ...btn, borderColor: C.accent }} disabled={busy} onClick={() => setOpen(true)}>+ Отправка (выбрать позиции)</button>
+      <button style={btn} disabled={busy} onClick={() => post("ship_add", {})}>+ Отправка (всё неотправленное)</button>
+    </div>
+  );
+  return (
+    <div style={{ border: `1px dashed ${C.accent}`, borderRadius: 10, padding: 12 }}>
+      <b>Новая отправка — что отправляет поставщик</b>
+      <table style={{ borderCollapse: "collapse", fontSize: 13, marginTop: 6 }}>
+        <thead><tr style={{ color: C.muted, textAlign: "left" }}>
+          <th style={{ padding: 4 }} /><th style={{ padding: 4 }}>Позиция</th>
+          <th style={{ padding: 4, textAlign: "right" }}>Не отправлено</th><th style={{ padding: 4, textAlign: "right" }}>Отправить, шт</th>
+        </tr></thead>
+        <tbody>
+          {rest.map(({ l, rest: r }) => {
+            const v = sel[l.id];
+            const on = v !== undefined && v !== "";
+            return (
+              <tr key={l.id}>
+                <td style={{ padding: 4 }}><input type="checkbox" checked={on}
+                  onChange={(e) => setSel({ ...sel, [l.id]: e.target.checked ? String(r) : "" })} /></td>
+                <td style={{ padding: 4 }}>{l.label}{l.variant ? ` · ${l.variant}` : ""}
+                  {l.stage === "ready" && <span style={{ marginLeft: 6, fontSize: 11, color: C.pink }}>готов</span>}</td>
+                <td style={{ padding: 4, textAlign: "right" }}>{r}</td>
+                <td style={{ padding: 4, textAlign: "right" }}>
+                  <input type="number" min={0} max={r} value={v ?? ""} placeholder="0" style={{ ...inp, width: 70, textAlign: "right" }}
+                    onChange={(e) => setSel({ ...sel, [l.id]: e.target.value })} />
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div style={{ display: "flex", gap: 6, marginTop: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <button style={btn} onClick={() => setSel(Object.fromEntries(rest.map(({ l, rest: r }) => [l.id, String(r)])))}>Выбрать всё</button>
+        {rest.some(({ l }) => l.stage === "ready") && <button style={btn}
+          onClick={() => setSel(Object.fromEntries(rest.filter(({ l }) => l.stage === "ready").map(({ l, rest: r }) => [l.id, String(r)])))}>Выбрать готовые</button>}
+        <button style={{ ...btn, borderColor: C.pos, color: C.pos }} disabled={busy || !chosen.length || !!bad} onClick={create}>
+          Создать отправку ({chosen.length} поз., {chosen.reduce((t, x) => t + Number(x.q), 0)} шт)
+        </button>
+        <button style={btn} onClick={() => { setSel({}); setOpen(false); }}>Отмена</button>
+        {bad && <span style={{ color: C.neg, fontSize: 12 }}>штук больше, чем осталось отправить, или дробное число</span>}
+      </div>
+    </div>
+  );
+}
+
+function Shipment({ s, c, sl, lineBy, post, busy, canEdit, rest }) {
   const [kg, setKg] = useState({ usd: "", rate: "" });
   const locked = s.status === "accepted";
   const totalKg = sl.reduce((t, x) => t + x.qty_shipped * (Number(lineBy.get(Number(x.line_id))?.weight_kg) || 0), 0);
@@ -83,6 +149,22 @@ function Shipment({ s, c, sl, lineBy, post, busy, canEdit }) {
           })}
         </tbody>
       </table>
+      {canEdit && s.status === "transit" && rest.length > 0 && (
+        <div style={{ fontSize: 12, marginTop: 6 }}>
+          <select value="" disabled={busy} style={inp} onChange={(e) => {
+            const id = Number(e.target.value); const r = rest.find((x) => Number(x.l.id) === id);
+            if (!r) return;
+            const lines = sl.map((x) => ({ line_id: Number(x.line_id), qty_shipped: x.qty_shipped }));
+            const have = lines.find((x) => x.line_id === id);
+            if (have) have.qty_shipped += r.rest; else lines.push({ line_id: id, qty_shipped: r.rest });
+            post("ship_update", { id: s.id, lines });
+          }}>
+            <option value="">+ добавить позицию в эту отправку…</option>
+            {rest.map(({ l, rest: r }) => <option key={l.id} value={l.id}>{l.label}{l.variant ? ` · ${l.variant}` : ""} — {r} шт</option>)}
+          </select>
+          <span style={{ color: C.muted, marginLeft: 6 }}>чтобы убрать позицию — поставьте 0 шт</span>
+        </div>
+      )}
       <div style={{ fontSize: 12, color: C.muted, marginTop: 4 }}>Логистика делится {c?.basis === "weight" ? "по весу" : "по штукам (вес указан не у всех позиций)"}.</div>
       {canEdit && (
         <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
