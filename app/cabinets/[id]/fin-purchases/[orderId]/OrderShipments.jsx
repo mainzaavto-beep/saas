@@ -18,7 +18,7 @@ export default function OrderShipments({ d, post, busy, canEdit }) {
       {d.shipments.map((s) => (
         <Shipment key={s.id} s={s} c={calcBy.get(Number(s.id))} sl={d.shipmentLines.filter((x) => Number(x.shipment_id) === Number(s.id))}
           lineBy={lineBy} post={post} busy={busy} canEdit={canEdit} rest={remainders(d)}
-          dds={d.dds || []} orderId={d.order.id} />
+          dds={d.dds || []} orderId={d.order.id} accounts={d.balanceAccounts} cashMoves={d.cashMoves || []} />
       ))}
       {canEdit && <NewShipment d={d} post={post} busy={busy} />}
     </section>
@@ -92,7 +92,7 @@ function NewShipment({ d, post, busy }) {
   );
 }
 
-function Shipment({ s, c, sl, lineBy, post, busy, canEdit, rest, dds, orderId }) {
+function Shipment({ s, c, sl, lineBy, post, busy, canEdit, rest, dds, orderId, accounts, cashMoves }) {
   const [kg, setKg] = useState({ usd: "", rate: "" });
   const locked = s.status === "accepted";
   const totalKg = sl.reduce((t, x) => t + x.qty_shipped * (Number(lineBy.get(Number(x.line_id))?.weight_kg) || 0), 0);
@@ -124,7 +124,8 @@ function Shipment({ s, c, sl, lineBy, post, busy, canEdit, rest, dds, orderId })
             return (
               <span key={k} style={{ display: "flex", gap: 6, alignItems: "center" }}>
                 {l}: {nf0.format(Number(s[`${k}_rub`]))} ₽
-                <PaidToggle m={dds.find((x) => x.source_ref === refKey)} refKey={refKey} post={post} busy={busy} canEdit={canEdit} />
+                <PaidToggle m={dds.find((x) => x.source_ref === refKey)} refKey={refKey} post={post} busy={busy} canEdit={canEdit}
+                  accounts={accounts} move={cashMoves.find((x) => x.source_ref === refKey)} />
               </span>
             );
           })}

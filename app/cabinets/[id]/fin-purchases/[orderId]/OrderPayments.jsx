@@ -64,7 +64,8 @@ export default function OrderPayments({ d, post, busy, canEdit }) {
                 <td style={{ padding: 6 }}>{p.currency === "rub" ? "₽" : "¥"}</td>
                 <td style={{ padding: 6 }} title={locked ? PAID_LOCK_MSG : undefined}>{p.currency === "cny" ? field(p, "rate", 70, "text", locked) : "—"}</td>
                 <td style={{ padding: 6 }}>{field(p, "plan_date", 140, "date")}</td>
-                <td style={{ padding: 6 }}><PaidToggle m={m} refKey={ref(p)} post={post} busy={busy} canEdit={canEdit} /></td>
+                <td style={{ padding: 6 }}><PaidToggle m={m} refKey={ref(p)} post={post} busy={busy} canEdit={canEdit}
+                  accounts={d.balanceAccounts} move={(d.cashMoves || []).find((x) => x.source_ref === ref(p))} /></td>
                 <td style={{ padding: 6 }} title={locked ? PAID_LOCK_MSG : undefined}>{canEdit && <button style={btn} disabled={busy || locked} title={locked ? PAID_LOCK_MSG : undefined} onClick={() => confirm("Удалить оплату?") && post("pay_delete", { id: p.id })}>✕</button>}</td>
               </tr>
             );

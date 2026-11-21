@@ -17,6 +17,8 @@ const CAB = Number(process.argv[2] || 1);
 if (CAB !== 1) { console.error('смоук пишет в БД — только кабинет #1'); process.exit(2); }
 const BASE = process.argv[3] || 'http://127.0.0.1:3200';
 let failed = 0;
+const SMOKE_ACC = '__smoke касса';
+let balToday = null, balSnapExisted = true;
 const check = (name, cond, detail = '') => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${cond ? '' : '  ' + JSON.stringify(detail).slice(0, 400)}`); if (!cond) failed++; };
 const close = (a, b, eps = 0.01) => Math.abs(a - b) < eps;
 
@@ -75,8 +77,28 @@ try {
   check('dds_paid: отметить → paid', mk1.status === 200 && await st(paidRef) === 'paid', mk1);
   const un = await P('dds_paid', { ref: paidRef, paid: false });
   check('dds_paid: снять → planned', un.status === 200 && await st(paidRef) === 'planned', un);
-  const mk = await P('dds_paid', { ref: paidRef, paid: true });
+  // Списание со счёта «Баланса» (21.11.2026): временный счёт __smoke, настоящие счета не трогаем.
+  balToday = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Moscow' });
+  balSnapExisted = (await admin.query(`SELECT 1 FROM tenant.balance_snapshot WHERE cabinet_id=$1 AND as_of_date=$2`, [CAB, balToday])).rowCount > 0;
+  await admin.query(`INSERT INTO tenant.balance_account_catalog (cabinet_id, subject, account_name, sort_order) VALUES ($1,'person',$2,999)
+                     ON CONFLICT (cabinet_id, subject, account_name) DO UPDATE SET archived = 0`, [CAB, SMOKE_ACC]);
+  const realBefore = (await admin.query(`SELECT COALESCE(SUM(amount),0)::float8 s FROM tenant.balance_accounts WHERE cabinet_id=$1 AND as_of_date=$2 AND account_name<>$3`, [CAB, balToday, SMOKE_ACC])).rows[0].s;
+  const accAmt = async () => Number((await admin.query(`SELECT amount FROM tenant.balance_accounts WHERE cabinet_id=$1 AND as_of_date=$2 AND account_name=$3`, [CAB, balToday, SMOKE_ACC])).rows[0]?.amount || 0);
+  const badAcc = await P('dds_paid', { ref: paidRef, paid: true, account: { subject: 'person', account_name: '__нет такого' } });
+  check('dds_paid: несуществующий счёт → 400 и отметки нет', badAcc.status === 400 && await st(paidRef) === 'planned', badAcc);
+  const mk = await P('dds_paid', { ref: paidRef, paid: true, account: { subject: 'person', account_name: SMOKE_ACC } });
+  const payRub = Number((await admin.query(`SELECT amount FROM tenant.dds_movements WHERE cabinet_id=$1 AND source_ref=$2 AND status='paid'`, [CAB, paidRef])).rows[0]?.amount);
   check('ДДС: предоплата отмечена оплаченной (из заказа)', mk.status === 200 && await st(paidRef) === 'paid', mk);
+  check('счёт баланса уменьшен на сумму платежа', Math.abs(await accAmt() + payRub) < 0.01, { acc: await accAmt(), payRub });
+  const ov = (await api(own, `purchase-orders?id=${orderId}`)).data;
+  check('GET заказа (владелец): счета баланса и списание', ov.balanceAccounts?.some((a) => a.account_name === SMOKE_ACC)
+    && ov.cashMoves?.some((x) => x.source_ref === paidRef && x.account_name === SMOKE_ACC), { acc: ov.balanceAccounts?.length, moves: ov.cashMoves });
+  const unb = await P('dds_paid', { ref: paidRef, paid: false });
+  check('снятие отметки вернуло деньги на счёт', unb.status === 200 && Math.abs(await accAmt()) < 0.01, { acc: await accAmt() });
+  const mk2 = await P('dds_paid', { ref: paidRef, paid: true, account: { subject: 'person', account_name: SMOKE_ACC } });
+  check('повторная отметка списала снова один раз', mk2.status === 200 && Math.abs(await accAmt() + payRub) < 0.01, { acc: await accAmt() });
+  const realAfter = (await admin.query(`SELECT COALESCE(SUM(amount),0)::float8 s FROM tenant.balance_accounts WHERE cabinet_id=$1 AND as_of_date=$2 AND account_name<>$3`, [CAB, balToday, SMOKE_ACC])).rows[0].s;
+  check('настоящие счета не тронуты', !balSnapExisted || Math.abs(realAfter - realBefore) < 0.01, { realBefore, realAfter });
   const view = (await api(own, `purchase-orders?id=${orderId}`)).data;
   check('GET заказа: dds несёт статус и сумму', view.dds.some((x) => x.source_ref === paidRef && x.status === 'paid' && x.amount > 0), view.dds);
   const cargoRef = view.dds.find((x) => /:ship:\d+:cargo$/.test(x.source_ref))?.source_ref;
@@ -122,6 +144,19 @@ try {
   check('старые партии — 410', old.status === 410, old);
   void s2;
 } finally {
+  if (balToday) {
+    // Уборка баланса: журнал списаний заказа, временный счёт, снапшот на сегодня — если его создал тест.
+    if (orderId) await admin.query(`DELETE FROM tenant.balance_cash_moves WHERE cabinet_id=$1 AND source_ref LIKE $2`, [CAB, `order:${orderId}:%`]);
+    await admin.query(`DELETE FROM tenant.balance_accounts WHERE cabinet_id=$1 AND account_name=$2`, [CAB, SMOKE_ACC]);
+    await admin.query(`DELETE FROM tenant.balance_account_catalog WHERE cabinet_id=$1 AND account_name=$2`, [CAB, SMOKE_ACC]);
+    if (!balSnapExisted) {
+      await admin.query(`DELETE FROM tenant.balance_accounts WHERE cabinet_id=$1 AND as_of_date=$2`, [CAB, balToday]);
+      await admin.query(`DELETE FROM tenant.balance_snapshot WHERE cabinet_id=$1 AND as_of_date=$2`, [CAB, balToday]);
+    } else {
+      await admin.query(`UPDATE tenant.balance_snapshot SET cash_on_hand = (SELECT COALESCE(SUM(amount),0) FROM tenant.balance_accounts
+                         WHERE cabinet_id=$1 AND as_of_date=$2) WHERE cabinet_id=$1 AND as_of_date=$2`, [CAB, balToday]);
+    }
+  }
   if (orderId) {
     // Уборка — от админа: снять приёмку и удалить тестовый заказ целиком (строки ДДС → archived).
     await admin.query(`UPDATE tenant.dds_movements SET status='archived' WHERE cabinet_id=$1 AND source_ref LIKE $2 AND status='paid'`, [CAB, `order:${orderId}:%`]);

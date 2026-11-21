@@ -28,7 +28,8 @@ const money = (v) =>
   v == null || !Number.isFinite(v)
     ? "—"
     : new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 }).format(v) + " ₽";
-const today = () => new Date().toISOString().slice(0, 10);
+// «Сегодня» по Москве: списания из заказов идут в снапшот на московскую дату (lib/balanceCash.js).
+const today = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Moscow" });
 const AUTOSAVE_MS = 1000;
 const hhmm = (d) => d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
@@ -153,6 +154,16 @@ export default function BalancePage({ cabinetId }) {
 
   useEffect(() => { loadSnapshot(date); }, [date, loadSnapshot]);
   useEffect(() => { loadHistory(); }, [loadHistory]);
+
+  // Вернулись на вкладку — перечитать (оплата в заказе могла списать со счёта), если нет своих несохранённых правок:
+  // иначе автосохранение записало бы старую сумму счёта поверх списания.
+  const dateRef = useRef(date);
+  dateRef.current = date;
+  useEffect(() => {
+    const onFocus = () => { if (!dirtyRef.current) { loadSnapshot(dateRef.current); loadHistory(); } };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [loadSnapshot, loadHistory]);
 
   // cash_on_hand (live preview) = сумма всех введённых счетов.
   // stock_value (live preview) = авто-себестоимость остатков МП из stockBr (read-only).

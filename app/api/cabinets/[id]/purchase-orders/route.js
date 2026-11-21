@@ -15,6 +15,7 @@ import { searchCatalog, catalogLabel, catalogPhoto } from "@/lib/catalogSearch.j
 import { stripOwnerOnly } from "@/lib/purchaseOrderFiles.js";
 import { OWNER_ORDER_ACTIONS, stripSupplierSecrets } from "@/lib/supplierPrivacy.js";
 import { loadPrivacy, loadSuppliers, loadSupplier, ensureSupplierId } from "@/lib/suppliersData.js";
+import { balanceAccountsCatalog, debitForPayment, revertForPayment, movesForOrder } from "@/lib/balanceCash.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,8 +41,10 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     // Контакт поставщика — только владельцу (решение владельца 30.10.2026); документы заказа — отдельный
     // owner-only роут purchase-orders/files, сюда не попадают.
     const order = stripOwnerOnly({ ...v.order, supplier: ctx.supplier(v.order.supplier) }, cabinet.role);
+    // Счета «Баланса» и списания с них — только владельцу (сам «Баланс» owner-only).
     return NextResponse.json({ ...v, order, lines: v.lines.map(ctx.entry), role: cabinet.role,
-      ...(owner ? { supplierOptions: await loadSuppliers() } : {}) });
+      ...(owner ? { supplierOptions: await loadSuppliers(), balanceAccounts: await balanceAccountsCatalog(),
+        cashMoves: await movesForOrder(v.order.id) } : {}) });
   }
   const needle = String(url.searchParams.get("supplier") || "").trim().toLowerCase();
   const masked = (xs) => xs.map((x) => ({ ...x, supplier: ctx.supplier(x.supplier) }));
@@ -276,14 +279,28 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
     if (!m || Number(m[1]) !== Number(orderId)) return bad("платёж не из этого заказа");
     if (m[3] && !bundle.payments.some((p) => Number(p.id) === Number(m[3]))) return bad("оплата не найдена", 404);
     if (m[4] && !shipments.some((x) => Number(x.id) === Number(m[4]))) return bad("отправка не найдена", 404);
+    // Счёт «Баланса», с которого ушли деньги (21.11.2026): только владелец выбирает; списание — в снапшот
+    // на сегодня (lib/balanceCash.js). Снятие отметки возвращает списанное кем угодно — иначе деньги потерялись бы.
+    const acc = cabinet.role === "owner" && b.account && b.account.subject && b.account.account_name ? b.account : null;
+    // Счёт проверяем ДО отметки: ответ с ошибкой withCabinet всё равно коммитит, и «оплачено» осталось бы без списания.
+    if (acc && !(await balanceAccountsCatalog()).some((x) => x.subject === acc.subject && x.account_name === acc.account_name)) {
+      return bad(`счёт «${acc.account_name}» не найден в балансе`);
+    }
     try {
       const done = await setPurchasePaidByRef(ref, !!b.paid);
       if (!done) return bad("в календаре нет этого платежа (сумма не заполнена?)", 404);
+      let cash = null;
+      if (b.paid && done.changed && acc) {
+        cash = await debitForPayment({ ref, subject: acc.subject, accountName: acc.account_name, amount: done.amount,
+          date: todayMsk(), userId: session?.user_id });
+      } else if (!b.paid && done.changed) {
+        cash = await revertForPayment({ ref, date: todayMsk() });
+      }
+      return ok({ cash });
     } catch (e) {
       if (e?.status) return bad(e.message, e.status);
       throw e;
     }
-    return ok();
   }
 
   // ---- отправки ----
