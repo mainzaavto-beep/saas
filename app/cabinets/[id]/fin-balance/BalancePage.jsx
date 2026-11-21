@@ -42,7 +42,7 @@ const ASSETS = [
   ["stock_value", "Товар на складах МП (×себест.)", true /* readOnly, авто из остатков */],
   ["ff_stock", "Склад/ФФ (товар у фулфилмента)", true /* readOnly, авто из /items/ff-stock */],
   ["stock_in_transit", "Товар в пути (×себест.)", true /* readOnly, авто из закупок */],
-  ["in_production", "В производстве (оплачено поставщикам)", true /* readOnly, авто: аванс по заказам сверх отправленного */],
+  ["in_production", "В производстве (×себест.)", true /* readOnly, авто: неотправленное по заказам закупки */],
   // receivables (дебиторка) ВЫНЕСЕНО в отдельную секцию «ПОД ВОПРОСОМ» — в активы не входит.
   ["other_assets", "Прочие активы", false],
 ];
@@ -809,7 +809,7 @@ function SectionCard({ title, rows, form, setForm, total, totalColor, loading, s
               : isTransitRow
                 ? `Товар в пути (авто · ${inTransit.count} ${pluralPurchases(inTransit.count)})`
                 : isProdRow
-                  ? `В производстве — оплачено (авто · заказов: ${inProd.count})`
+                  ? `В производстве (авто · заказов: ${inProd.count})`
                   : isDebtRow
                     ? `Долг поставщикам (авто · заказов: ${debt.count})`
                     : "";
@@ -875,9 +875,9 @@ function SectionCard({ title, rows, form, setForm, total, totalColor, loading, s
               )}
               {isProdRow && openProd && (
                 <div style={{ marginLeft: 18, marginTop: 6, display: "flex", flexDirection: "column", gap: 4, borderLeft: `2px solid ${C.line}`, paddingLeft: 12, maxHeight: 220, overflowY: "auto" }}>
-                  <div style={{ fontSize: 10.5, color: C.faint }}>Аванс поставщику: оплачено по заказу (отметка «оплачено» в платёжном календаре) минус стоимость уже отправленного товара — он учтён в «Товаре в пути» или на складе.</div>
+                  <div style={{ fontSize: 10.5, color: C.faint }}>Ещё не отправленные штуки заказов закупки × себестоимость (без логистики). Неоплаченная часть — в «Долге поставщикам».</div>
                   {inProd.items.length === 0 && (
-                    <div style={{ fontSize: 11.5, color: C.faint, fontStyle: "italic" }}>Оплат по заказам в производстве нет — отметьте оплаты в платёжном календаре</div>
+                    <div style={{ fontSize: 11.5, color: C.faint, fontStyle: "italic" }}>Заказов в производстве нет</div>
                   )}
                   {inProd.items.map((p) => (
                     <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
@@ -892,14 +892,14 @@ function SectionCard({ title, rows, form, setForm, total, totalColor, loading, s
               )}
               {isDebtRow && openDebt && (
                 <div style={{ marginLeft: 18, marginTop: 6, display: "flex", flexDirection: "column", gap: 4, borderLeft: `2px solid ${C.line}`, paddingLeft: 12, maxHeight: 220, overflowY: "auto" }}>
-                  <div style={{ fontSize: 10.5, color: C.faint }}>Неоплаченный товар, который уже отправлен (он в «Товаре в пути» или на складе), + логистика отправок, не отмеченная «оплачено» в платёжном календаре. Неоплаченное по ещё не отправленному сюда не входит.</div>
+                  <div style={{ fontSize: 10.5, color: C.faint }}>Все платежи по заказам, не отмеченные «оплачено» (в заказе или в платёжном календаре): товар, прочее, логистика отправок, + часть заказа, ещё не внесённая в оплаты (по плановому курсу).</div>
                   {debt.items.length === 0 && (
                     <div style={{ fontSize: 11.5, color: C.faint, fontStyle: "italic" }}>Долгов по заказам нет</div>
                   )}
                   {debt.items.map((p) => (
                     <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                       <span style={{ fontSize: 11.5, color: C.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}
-                        title={`товар: ${money(p.goods)}; логистика: ${money(p.logistics)}`}>{p.name}</span>
+                        title={`товар и прочее: ${money(p.goods)}${p.notEntered > 0 ? ` (из них не внесено в оплаты ${money(p.notEntered)})` : ""}; логистика: ${money(p.logistics)}`}>{p.name}</span>
                       <span style={{ fontSize: 12, fontWeight: 600, color: C.ink, fontVariantNumeric: "tabular-nums", textAlign: "right", width: 150 }}>{money(p.value)}</span>
                     </div>
                   ))}

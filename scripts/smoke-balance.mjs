@@ -43,18 +43,16 @@ try {
   const tr = before.data.inTransitBreakdown, pr = before.data.inProductionBreakdown, db = before.data.supplierDebtBreakdown;
   check('«в пути» без старой таблицы purchases (только отправки заказов)', tr.items.every((i) => String(i.id).startsWith('s')), tr.items);
   check('«в производстве»: Σ строк = итог', pr && Math.abs(pr.items.reduce((s, i) => s + i.value, 0) - pr.total) < 0.05, pr);
-  // Аванс не больше перечисленного: Σ «в производстве» ≤ Σ оплаченных строк заказов в календаре (независимый SQL).
-  const paidSql = await tq(`SELECT COALESCE(SUM(m.amount), 0)::float8 AS s FROM tenant.dds_movements m
-      JOIN tenant.purchase_orders o ON o.id = split_part(m.source_ref, ':', 2)::bigint AND o.deleted_at IS NULL AND o.status <> 'draft'
-     WHERE m.source_kind = 'purchase' AND m.source_ref LIKE 'order:%:pay:%' AND m.status = 'paid'`);
-  check('«в производстве» ≤ фактически перечислено', pr.total <= paidSql[0].s + 0.05, { pr: pr.total, paid: paidSql[0].s });
   check('«долг поставщикам»: Σ строк = итог', db && Math.abs(db.items.reduce((s, i) => s + i.value, 0) - db.total) < 0.05, db);
-  // Без оплат долг по товару = стоимость отправленного без логистики ≤ «в пути» + склад; логистика — из календаря.
-  const shipSql = await tq(`SELECT COALESCE(SUM(m.amount), 0)::float8 AS s FROM tenant.dds_movements m
+  // Долг = все неоплаченные строки календаря заказов (+ не внесённое в оплаты) — независимый SQL.
+  const plannedSql = await tq(`SELECT COALESCE(SUM(m.amount), 0)::float8 AS s FROM tenant.dds_movements m
       JOIN tenant.purchase_orders o ON o.id = split_part(m.source_ref, ':', 2)::bigint AND o.deleted_at IS NULL AND o.status <> 'draft'
-     WHERE m.source_kind = 'purchase' AND m.source_ref LIKE 'order:%:ship:%' AND m.status = 'planned'`);
-  check('долг: неоплаченная логистика = независимый SQL',
-    Math.abs(db.items.reduce((s, i) => s + i.logistics, 0) - shipSql[0].s) < 0.05, { api: db.items, sql: shipSql[0] });
+     WHERE m.source_kind = 'purchase' AND m.source_ref LIKE 'order:%' AND m.status = 'planned'`);
+  const notEntered = db.items.reduce((s, i) => s + i.notEntered, 0);
+  check('долг = неоплаченное в календаре (+ не внесённое) — независимый SQL',
+    Math.abs(db.total - notEntered - plannedSql[0].s) < 0.05, { api: db.total, notEntered, sql: plannedSql[0].s });
+  // Баланс денег по заказам: в пути + в производстве = оплачено + долг (с точностью до округления
+  // курса и логистики отправок, уже принятых на склад — их в «в пути» нет).
   check('пассивы GET включают долг поставщикам', before.data.totals.liabilities >= db.total - 0.05, before.data.totals);
   const acc = before.data.catalog.slice(0, 2).map((c, i) => ({ subject: c.subject, account_name: c.account_name, amount: 1000 * (i + 1) }));
   const body = {
