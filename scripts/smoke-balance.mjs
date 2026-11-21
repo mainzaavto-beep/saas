@@ -40,21 +40,26 @@ try {
   await cleanup();
   const before = await api('balance');
   check('GET отдаёт каталог массивом', before.status === 200 && Array.isArray(before.data.catalog), before);
-  const tr = before.data.inTransitBreakdown, pr = before.data.inProductionBreakdown;
+  const tr = before.data.inTransitBreakdown, pr = before.data.inProductionBreakdown, db = before.data.supplierDebtBreakdown;
   check('«в пути» без старой таблицы purchases (только отправки заказов)', tr.items.every((i) => String(i.id).startsWith('s')), tr.items);
-  check('«в производстве» отдаётся, Σ строк = итог', pr && Math.abs(pr.items.reduce((s, i) => s + i.value, 0) - pr.total) < 0.05, pr);
-  const prSql = await tq(`SELECT COALESCE(SUM(l.qty - COALESCE(sh.q, 0)), 0)::float8 AS q
-      FROM tenant.purchase_order_lines l
-      JOIN tenant.purchase_orders o ON o.cabinet_id = l.cabinet_id AND o.id = l.order_id
-      LEFT JOIN (SELECT sl.line_id, SUM(sl.qty_shipped) q FROM tenant.purchase_shipment_lines sl
-                 JOIN tenant.purchase_shipments s ON s.cabinet_id = sl.cabinet_id AND s.id = sl.shipment_id AND s.deleted_at IS NULL
-                 GROUP BY 1) sh ON sh.line_id = l.id
-     WHERE l.deleted_at IS NULL AND o.deleted_at IS NULL AND o.status NOT IN ('draft', 'closed') AND l.qty > COALESCE(sh.q, 0)`);
-  check('штуки «в производстве» = независимый SQL', pr.items.reduce((s, i) => s + i.qty, 0) === prSql[0].q, { api: pr.items, sql: prSql[0] });
+  check('«в производстве»: Σ строк = итог', pr && Math.abs(pr.items.reduce((s, i) => s + i.value, 0) - pr.total) < 0.05, pr);
+  // Аванс не больше перечисленного: Σ «в производстве» ≤ Σ оплаченных строк заказов в календаре (независимый SQL).
+  const paidSql = await tq(`SELECT COALESCE(SUM(m.amount), 0)::float8 AS s FROM tenant.dds_movements m
+      JOIN tenant.purchase_orders o ON o.id = split_part(m.source_ref, ':', 2)::bigint AND o.deleted_at IS NULL AND o.status <> 'draft'
+     WHERE m.source_kind = 'purchase' AND m.source_ref LIKE 'order:%:pay:%' AND m.status = 'paid'`);
+  check('«в производстве» ≤ фактически перечислено', pr.total <= paidSql[0].s + 0.05, { pr: pr.total, paid: paidSql[0].s });
+  check('«долг поставщикам»: Σ строк = итог', db && Math.abs(db.items.reduce((s, i) => s + i.value, 0) - db.total) < 0.05, db);
+  // Без оплат долг по товару = стоимость отправленного без логистики ≤ «в пути» + склад; логистика — из календаря.
+  const shipSql = await tq(`SELECT COALESCE(SUM(m.amount), 0)::float8 AS s FROM tenant.dds_movements m
+      JOIN tenant.purchase_orders o ON o.id = split_part(m.source_ref, ':', 2)::bigint AND o.deleted_at IS NULL AND o.status <> 'draft'
+     WHERE m.source_kind = 'purchase' AND m.source_ref LIKE 'order:%:ship:%' AND m.status = 'planned'`);
+  check('долг: неоплаченная логистика = независимый SQL',
+    Math.abs(db.items.reduce((s, i) => s + i.logistics, 0) - shipSql[0].s) < 0.05, { api: db.items, sql: shipSql[0] });
+  check('пассивы GET включают долг поставщикам', before.data.totals.liabilities >= db.total - 0.05, before.data.totals);
   const acc = before.data.catalog.slice(0, 2).map((c, i) => ({ subject: c.subject, account_name: c.account_name, amount: 1000 * (i + 1) }));
   const body = {
     as_of_date: D, note: 'smoke',
-    fields: { cash_on_hand: 3000, other_assets: 500, loans: 700, stock_value: 0, mp_balance: 0, ff_stock: 0, stock_in_transit: 0, in_production: 0 },
+    fields: { cash_on_hand: 3000, other_assets: 500, loans: 700, stock_value: 0, mp_balance: 0, ff_stock: 0, stock_in_transit: 0, in_production: 0, supplier_debt: 0 },
     accounts: acc,
     receivables: [{ source: 'Тест', amount: 123, note: null, received: false }, { source: '  ', amount: 9 }],
   };

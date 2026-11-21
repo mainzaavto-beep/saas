@@ -42,17 +42,21 @@ const ASSETS = [
   ["stock_value", "Товар на складах МП (×себест.)", true /* readOnly, авто из остатков */],
   ["ff_stock", "Склад/ФФ (товар у фулфилмента)", true /* readOnly, авто из /items/ff-stock */],
   ["stock_in_transit", "Товар в пути (×себест.)", true /* readOnly, авто из закупок */],
-  ["in_production", "В производстве (×себест.)", true /* readOnly, авто: неотправленное по заказам закупки */],
+  ["in_production", "В производстве (оплачено поставщикам)", true /* readOnly, авто: аванс по заказам сверх отправленного */],
   // receivables (дебиторка) ВЫНЕСЕНО в отдельную секцию «ПОД ВОПРОСОМ» — в активы не входит.
   ["other_assets", "Прочие активы", false],
 ];
 const LIABILITIES = [
-  ["payables", "Кредиторка (мы должны)"],
-  ["loans", "Кредиты / займы"],
-  ["owner_equity", "Вложения владельца (ИП)"],
-  ["retained_earnings", "Накопленная прибыль"],
-  ["other_liabilities", "Прочие пассивы"],
+  ["supplier_debt", "Долг поставщикам по заказам", true /* readOnly, авто: неоплаченное по заказам закупки */],
+  ["payables", "Кредиторка прочая (мы должны)", false],
+  ["loans", "Кредиты / займы", false],
+  ["other_liabilities", "Прочие пассивы", false],
+  ["owner_equity", "Вложения владельца (ИП) — справочно", false],
+  ["retained_earnings", "Накопленная прибыль — справочно", false],
 ];
+// В итог пассивов (и net worth) входят только долги. Вложения владельца и накопленная прибыль — капитал,
+// не долг: вычитать их из net worth нельзя (сервер и история так и считали; страница до 21.11.2026 вычитала).
+const LIAB_TOTAL_KEYS = ["supplier_debt", "payables", "loans", "other_liabilities"];
 
 const SUBJECTS = [
   ["ip", "ИП"],
@@ -95,6 +99,8 @@ export default function BalancePage({ cabinetId }) {
   const [inTransit, setInTransit] = useState({ total: 0, count: 0, items: [] });
   // «В производстве» — неотправленные штуки заказов закупки (расшифровка in_production).
   const [inProd, setInProd] = useState({ total: 0, count: 0, items: [] });
+  // «Долг поставщикам» — неоплаченное по заказам закупки (расшифровка supplier_debt).
+  const [debt, setDebt] = useState({ total: 0, count: 0, items: [] });
   // «Деньги в кабинете МП» по API (расшифровка mp_balance): {wb, ozon, yandex, total}.
   const [mpBal, setMpBal] = useState({ wb: 0, ozon: 0, yandex: 0, total: 0, cached: false });
 
@@ -124,6 +130,7 @@ export default function BalancePage({ cabinetId }) {
       // «Товар в пути» из закупок (расшифровка stock_in_transit).
       setInTransit(data.inTransitBreakdown || { total: 0, count: 0, items: [] });
       setInProd(data.inProductionBreakdown || { total: 0, count: 0, items: [] });
+      setDebt(data.supplierDebtBreakdown || { total: 0, count: 0, items: [] });
       // «Деньги в кабинете МП» по API (расшифровка mp_balance).
       setMpBal(data.mpBalanceBreakdown || { wb: 0, ozon: 0, yandex: 0, total: 0, cached: false });
       setDirty(false);
@@ -151,7 +158,7 @@ export default function BalancePage({ cabinetId }) {
   // stock_value (live preview) = авто-себестоимость остатков МП из stockBr (read-only).
   // ff_stock (live preview) = авто-себестоимость остатков склад/ФФ из ffStockBr (read-only).
   const accountsSum = accounts.reduce((s, a) => s + (Number(a.amount) || 0), 0);
-  const formWithStock = { ...form, cash_on_hand: accountsSum, stock_value: stockBr.total, ff_stock: ffStockBr.total, stock_in_transit: inTransit.total, in_production: inProd.total, mp_balance: mpBal.total };
+  const formWithStock = { ...form, cash_on_hand: accountsSum, stock_value: stockBr.total, ff_stock: ffStockBr.total, stock_in_transit: inTransit.total, in_production: inProd.total, mp_balance: mpBal.total, supplier_debt: debt.total };
 
   // Полезная нагрузка снапшота из текущего состояния.
   function buildPayload() {
@@ -330,7 +337,7 @@ export default function BalancePage({ cabinetId }) {
 
   // Расчётные totals из формы (live preview).
   const assetsTotal = sumCols(formWithStock, ASSETS.map(([k]) => k));
-  const liabTotal = sumCols(form, LIABILITIES.map(([k]) => k));
+  const liabTotal = sumCols(formWithStock, LIAB_TOTAL_KEYS);
   const netWorth = assetsTotal - liabTotal;
 
   const chartData = [...history].reverse().map((h) => ({
@@ -388,7 +395,7 @@ export default function BalancePage({ cabinetId }) {
       {/* Две колонки: Активы | Пассивы */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
         <SectionCard title="АКТИВЫ" rows={ASSETS} form={formWithStock} setForm={editForm} total={assetsTotal} totalColor={C.pos} loading={loading} stockBr={stockBr} inTransit={inTransit} inProd={inProd} mpBal={mpBal} />
-        <SectionCard title="ПАССИВЫ" rows={LIABILITIES.map(([k, l]) => [k, l, false])} form={form} setForm={editForm} total={liabTotal} totalColor={C.neg} loading={loading} />
+        <SectionCard title="ПАССИВЫ" rows={LIABILITIES} form={formWithStock} setForm={editForm} total={liabTotal} totalColor={C.neg} loading={loading} debt={debt} />
       </div>
 
       {/* Себестоимость остатков на складе/ФФ (расшифровка «Склад/ФФ») */}
@@ -758,10 +765,11 @@ function AccountRow({ account, setAccountAmount, onRename, onRemove, loading }) 
 }
 
 // ---------------- Карточка секции (активы/пассивы) ----------------
-function SectionCard({ title, rows, form, setForm, total, totalColor, loading, stockBr, inTransit, inProd, mpBal }) {
+function SectionCard({ title, rows, form, setForm, total, totalColor, loading, stockBr, inTransit, inProd, mpBal, debt }) {
   const [openStock, setOpenStock] = useState(false);
   const [openTransit, setOpenTransit] = useState(false);
   const [openProd, setOpenProd] = useState(false);
+  const [openDebt, setOpenDebt] = useState(false);
   const [openMpBal, setOpenMpBal] = useState(false);
   const mpRows = stockBr
     ? [
@@ -790,9 +798,10 @@ function SectionCard({ title, rows, form, setForm, total, totalColor, loading, s
           const isStockRow = key === "stock_value" && stockBr;
           const isTransitRow = key === "stock_in_transit" && inTransit;
           const isProdRow = key === "in_production" && inProd;
-          const expandable = isStockRow || isTransitRow || isMpBalRow || isProdRow;
-          const expanded = isMpBalRow ? openMpBal : isStockRow ? openStock : isProdRow ? openProd : openTransit;
-          const setExpanded = isMpBalRow ? setOpenMpBal : isStockRow ? setOpenStock : isProdRow ? setOpenProd : setOpenTransit;
+          const isDebtRow = key === "supplier_debt" && debt;
+          const expandable = isStockRow || isTransitRow || isMpBalRow || isProdRow || isDebtRow;
+          const expanded = isMpBalRow ? openMpBal : isStockRow ? openStock : isProdRow ? openProd : isDebtRow ? openDebt : openTransit;
+          const setExpanded = isMpBalRow ? setOpenMpBal : isStockRow ? setOpenStock : isProdRow ? setOpenProd : isDebtRow ? setOpenDebt : setOpenTransit;
           const expandLabel = isMpBalRow
             ? `Деньги в кабинете МП (авто${mpBal?.cached ? " · кэш" : ""})`
             : isStockRow
@@ -800,8 +809,10 @@ function SectionCard({ title, rows, form, setForm, total, totalColor, loading, s
               : isTransitRow
                 ? `Товар в пути (авто · ${inTransit.count} ${pluralPurchases(inTransit.count)})`
                 : isProdRow
-                  ? `В производстве (авто · заказов: ${inProd.count})`
-                  : "";
+                  ? `В производстве — оплачено (авто · заказов: ${inProd.count})`
+                  : isDebtRow
+                    ? `Долг поставщикам (авто · заказов: ${debt.count})`
+                    : "";
           return (
             <div key={key}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
@@ -864,16 +875,31 @@ function SectionCard({ title, rows, form, setForm, total, totalColor, loading, s
               )}
               {isProdRow && openProd && (
                 <div style={{ marginLeft: 18, marginTop: 6, display: "flex", flexDirection: "column", gap: 4, borderLeft: `2px solid ${C.line}`, paddingLeft: 12, maxHeight: 220, overflowY: "auto" }}>
-                  <div style={{ fontSize: 10.5, color: C.faint }}>Ещё не отправленные штуки заказов закупки × себестоимость (без логистики), независимо от оплаты.</div>
+                  <div style={{ fontSize: 10.5, color: C.faint }}>Аванс поставщику: оплачено по заказу (отметка «оплачено» в платёжном календаре) минус стоимость уже отправленного товара — он учтён в «Товаре в пути» или на складе.</div>
                   {inProd.items.length === 0 && (
-                    <div style={{ fontSize: 11.5, color: C.faint, fontStyle: "italic" }}>Заказов в производстве нет</div>
+                    <div style={{ fontSize: 11.5, color: C.faint, fontStyle: "italic" }}>Оплат по заказам в производстве нет — отметьте оплаты в платёжном календаре</div>
                   )}
                   {inProd.items.map((p) => (
                     <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
                         <span style={{ fontSize: 11, color: C.faint, whiteSpace: "nowrap" }}>×{p.qty}</span>
-                        <span style={{ fontSize: 11.5, color: C.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
+                        <span style={{ fontSize: 11.5, color: C.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={`оплачено всего: ${money(p.paid)}`}>{p.name}</span>
                       </div>
+                      <span style={{ fontSize: 12, fontWeight: 600, color: C.ink, fontVariantNumeric: "tabular-nums", textAlign: "right", width: 150 }}>{money(p.value)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {isDebtRow && openDebt && (
+                <div style={{ marginLeft: 18, marginTop: 6, display: "flex", flexDirection: "column", gap: 4, borderLeft: `2px solid ${C.line}`, paddingLeft: 12, maxHeight: 220, overflowY: "auto" }}>
+                  <div style={{ fontSize: 10.5, color: C.faint }}>Неоплаченный товар, который уже отправлен (он в «Товаре в пути» или на складе), + логистика отправок, не отмеченная «оплачено» в платёжном календаре. Неоплаченное по ещё не отправленному сюда не входит.</div>
+                  {debt.items.length === 0 && (
+                    <div style={{ fontSize: 11.5, color: C.faint, fontStyle: "italic" }}>Долгов по заказам нет</div>
+                  )}
+                  {debt.items.map((p) => (
+                    <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <span style={{ fontSize: 11.5, color: C.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}
+                        title={`товар: ${money(p.goods)}; логистика: ${money(p.logistics)}`}>{p.name}</span>
                       <span style={{ fontSize: 12, fontWeight: 600, color: C.ink, fontVariantNumeric: "tabular-nums", textAlign: "right", width: 150 }}>{money(p.value)}</span>
                     </div>
                   ))}
