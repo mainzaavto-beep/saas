@@ -42,6 +42,7 @@ const ASSETS = [
   ["stock_value", "Товар на складах МП (×себест.)", true /* readOnly, авто из остатков */],
   ["ff_stock", "Склад/ФФ (товар у фулфилмента)", true /* readOnly, авто из /items/ff-stock */],
   ["stock_in_transit", "Товар в пути (×себест.)", true /* readOnly, авто из закупок */],
+  ["in_production", "В производстве (×себест.)", true /* readOnly, авто: неотправленное по заказам закупки */],
   // receivables (дебиторка) ВЫНЕСЕНО в отдельную секцию «ПОД ВОПРОСОМ» — в активы не входит.
   ["other_assets", "Прочие активы", false],
 ];
@@ -92,6 +93,8 @@ export default function BalancePage({ cabinetId }) {
   const [ffStockBr, setFfStockBr] = useState({ total: 0, date: null, byLocation: [], rows: 0 });
   // «Товар в пути» из закупок (расшифровка stock_in_transit): {total, count, items[]}.
   const [inTransit, setInTransit] = useState({ total: 0, count: 0, items: [] });
+  // «В производстве» — неотправленные штуки заказов закупки (расшифровка in_production).
+  const [inProd, setInProd] = useState({ total: 0, count: 0, items: [] });
   // «Деньги в кабинете МП» по API (расшифровка mp_balance): {wb, ozon, yandex, total}.
   const [mpBal, setMpBal] = useState({ wb: 0, ozon: 0, yandex: 0, total: 0, cached: false });
 
@@ -120,6 +123,7 @@ export default function BalancePage({ cabinetId }) {
       setFfStockBr(data.ffStockBreakdown || { total: 0, date: null, byLocation: [], rows: 0 });
       // «Товар в пути» из закупок (расшифровка stock_in_transit).
       setInTransit(data.inTransitBreakdown || { total: 0, count: 0, items: [] });
+      setInProd(data.inProductionBreakdown || { total: 0, count: 0, items: [] });
       // «Деньги в кабинете МП» по API (расшифровка mp_balance).
       setMpBal(data.mpBalanceBreakdown || { wb: 0, ozon: 0, yandex: 0, total: 0, cached: false });
       setDirty(false);
@@ -147,7 +151,7 @@ export default function BalancePage({ cabinetId }) {
   // stock_value (live preview) = авто-себестоимость остатков МП из stockBr (read-only).
   // ff_stock (live preview) = авто-себестоимость остатков склад/ФФ из ffStockBr (read-only).
   const accountsSum = accounts.reduce((s, a) => s + (Number(a.amount) || 0), 0);
-  const formWithStock = { ...form, cash_on_hand: accountsSum, stock_value: stockBr.total, ff_stock: ffStockBr.total, stock_in_transit: inTransit.total, mp_balance: mpBal.total };
+  const formWithStock = { ...form, cash_on_hand: accountsSum, stock_value: stockBr.total, ff_stock: ffStockBr.total, stock_in_transit: inTransit.total, in_production: inProd.total, mp_balance: mpBal.total };
 
   // Полезная нагрузка снапшота из текущего состояния.
   function buildPayload() {
@@ -383,7 +387,7 @@ export default function BalancePage({ cabinetId }) {
 
       {/* Две колонки: Активы | Пассивы */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
-        <SectionCard title="АКТИВЫ" rows={ASSETS} form={formWithStock} setForm={editForm} total={assetsTotal} totalColor={C.pos} loading={loading} stockBr={stockBr} inTransit={inTransit} mpBal={mpBal} />
+        <SectionCard title="АКТИВЫ" rows={ASSETS} form={formWithStock} setForm={editForm} total={assetsTotal} totalColor={C.pos} loading={loading} stockBr={stockBr} inTransit={inTransit} inProd={inProd} mpBal={mpBal} />
         <SectionCard title="ПАССИВЫ" rows={LIABILITIES.map(([k, l]) => [k, l, false])} form={form} setForm={editForm} total={liabTotal} totalColor={C.neg} loading={loading} />
       </div>
 
@@ -754,9 +758,10 @@ function AccountRow({ account, setAccountAmount, onRename, onRemove, loading }) 
 }
 
 // ---------------- Карточка секции (активы/пассивы) ----------------
-function SectionCard({ title, rows, form, setForm, total, totalColor, loading, stockBr, inTransit, mpBal }) {
+function SectionCard({ title, rows, form, setForm, total, totalColor, loading, stockBr, inTransit, inProd, mpBal }) {
   const [openStock, setOpenStock] = useState(false);
   const [openTransit, setOpenTransit] = useState(false);
+  const [openProd, setOpenProd] = useState(false);
   const [openMpBal, setOpenMpBal] = useState(false);
   const mpRows = stockBr
     ? [
@@ -784,16 +789,19 @@ function SectionCard({ title, rows, form, setForm, total, totalColor, loading, s
           const isMpBalRow = key === "mp_balance" && mpBal;
           const isStockRow = key === "stock_value" && stockBr;
           const isTransitRow = key === "stock_in_transit" && inTransit;
-          const expandable = isStockRow || isTransitRow || isMpBalRow;
-          const expanded = isMpBalRow ? openMpBal : isStockRow ? openStock : openTransit;
-          const setExpanded = isMpBalRow ? setOpenMpBal : isStockRow ? setOpenStock : setOpenTransit;
+          const isProdRow = key === "in_production" && inProd;
+          const expandable = isStockRow || isTransitRow || isMpBalRow || isProdRow;
+          const expanded = isMpBalRow ? openMpBal : isStockRow ? openStock : isProdRow ? openProd : openTransit;
+          const setExpanded = isMpBalRow ? setOpenMpBal : isStockRow ? setOpenStock : isProdRow ? setOpenProd : setOpenTransit;
           const expandLabel = isMpBalRow
             ? `Деньги в кабинете МП (авто${mpBal?.cached ? " · кэш" : ""})`
             : isStockRow
               ? "Товар на складах МП (авто)"
               : isTransitRow
                 ? `Товар в пути (авто · ${inTransit.count} ${pluralPurchases(inTransit.count)})`
-                : "";
+                : isProdRow
+                  ? `В производстве (авто · заказов: ${inProd.count})`
+                  : "";
           return (
             <div key={key}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
@@ -854,10 +862,27 @@ function SectionCard({ title, rows, form, setForm, total, totalColor, loading, s
                   ))}
                 </div>
               )}
+              {isProdRow && openProd && (
+                <div style={{ marginLeft: 18, marginTop: 6, display: "flex", flexDirection: "column", gap: 4, borderLeft: `2px solid ${C.line}`, paddingLeft: 12, maxHeight: 220, overflowY: "auto" }}>
+                  <div style={{ fontSize: 10.5, color: C.faint }}>Ещё не отправленные штуки заказов закупки × себестоимость (без логистики), независимо от оплаты.</div>
+                  {inProd.items.length === 0 && (
+                    <div style={{ fontSize: 11.5, color: C.faint, fontStyle: "italic" }}>Заказов в производстве нет</div>
+                  )}
+                  {inProd.items.map((p) => (
+                    <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
+                        <span style={{ fontSize: 11, color: C.faint, whiteSpace: "nowrap" }}>×{p.qty}</span>
+                        <span style={{ fontSize: 11.5, color: C.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
+                      </div>
+                      <span style={{ fontSize: 12, fontWeight: 600, color: C.ink, fontVariantNumeric: "tabular-nums", textAlign: "right", width: 150 }}>{money(p.value)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
               {isTransitRow && openTransit && (
                 <div style={{ marginLeft: 18, marginTop: 6, display: "flex", flexDirection: "column", gap: 4, borderLeft: `2px solid ${C.line}`, paddingLeft: 12, maxHeight: 220, overflowY: "auto" }}>
                   {inTransit.items.length === 0 && (
-                    <div style={{ fontSize: 11.5, color: C.faint, fontStyle: "italic" }}>Партий в пути нет</div>
+                    <div style={{ fontSize: 11.5, color: C.faint, fontStyle: "italic" }}>Отправок в пути нет</div>
                   )}
                   {inTransit.items.map((p) => (
                     <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
@@ -881,9 +906,9 @@ function SectionCard({ title, rows, form, setForm, total, totalColor, loading, s
 function pluralPurchases(n) {
   // простая русская плюрализация для «партия/партии/партий»
   const m10 = n % 10, m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return "партия";
-  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return "партии";
-  return "партий";
+  if (m10 === 1 && m100 !== 11) return "отправка";
+  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return "отправки";
+  return "отправок";
 }
 
 // ---------------- Хелперы ----------------
