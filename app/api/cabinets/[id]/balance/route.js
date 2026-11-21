@@ -7,7 +7,8 @@
 // GET ?date=YYYY-MM-DD → срез на дату: ближайший снапшот <= date + авто на date.
 // GET ?history=1 → история снапшотов.
 //
-// POST {as_of_date, fields, accounts, note} → upsert снапшота на дату.
+// POST {as_of_date, fields, accounts, receivables, note} → upsert снапшота на дату (страница шлёт
+//   его автоматически через ~1 с после правки — кнопки «сохранить» больше не нужно помнить).
 // POST {subject, account_name}            → add_account (каталог счетов).
 // POST {id, account_name}                  → rename_account (каталог).
 //
@@ -46,9 +47,18 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     const params = [];
     if (dateFrom) { conds.push("as_of_date >= $" + (params.length + 1)); params.push(dateFrom); }
     if (dateTo) { conds.push("as_of_date <= $" + (params.length + 1)); params.push(dateTo); }
-    const where = conds.length ? "WHERE " + conds.join(" AND ") : "";
+    conds.push("as_of_date <= current_date::text"); // заглушка 2099-12-31 — не история
+    const where = "WHERE " + conds.join(" AND ");
+    // Итоги считаются здесь: в таблице колонок assets_total/net_worth нет (график и таблица истории
+    // до 21.11.2026 читали несуществующие поля и рисовали нули). Формула — как у GET ниже, но по
+    // сохранённым значениям снапшота (авто-остатки на прошлую дату задним числом не пересчитываем).
     const rows = await tenantQuery(
-      `SELECT * FROM tenant.balance_snapshot ${where} ORDER BY as_of_date DESC LIMIT 50`, params
+      `SELECT as_of_date, cash_on_hand, note,
+         (cash_on_hand + mp_balance + stock_value + stock_in_transit + receivables + other_assets + ff_stock)::float8 AS assets_total,
+         (payables + loans + other_liabilities)::float8 AS liabilities_total,
+         (cash_on_hand + mp_balance + stock_value + stock_in_transit + receivables + other_assets + ff_stock
+          - payables - loans - other_liabilities)::float8 AS net_worth
+       FROM tenant.balance_snapshot ${where} ORDER BY as_of_date DESC LIMIT 50`, params
     );
     return NextResponse.json({ items: rows });
   }
@@ -147,7 +157,8 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     mpBalanceBreakdown: mpBal,
     ffStockBreakdown: ff,
     inTransitBreakdown: transit,
-    receivables: [], // по решению владельца: дебиторка-массив не ведётся, только скаляр snap.receivables (входит в актив)
+    // Дебиторка «Под вопросом» — список в снапшоте (миграция 088), в активы не входит.
+    receivables: Array.isArray(snap.receivables_list) ? snap.receivables_list : [],
     as_of: liveDate,
     totals: { assets, liabilities, equity },
   });
@@ -179,7 +190,18 @@ export const POST = withCabinet(async (req, { cabinet }) => {
 
   // --- Снапшот на дату ---
   const { as_of_date, fields = {}, accounts = [], note } = body;
-  if (!as_of_date) return NextResponse.json({ error: "as_of_date required" }, { status: 400 });
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(as_of_date || ""))) {
+    return NextResponse.json({ error: "as_of_date required (YYYY-MM-DD)" }, { status: 400 });
+  }
+  if (!Array.isArray(accounts)) return NextResponse.json({ error: "accounts must be array" }, { status: 400 });
+  const receivablesList = (Array.isArray(body.receivables) ? body.receivables : [])
+    .filter((r) => r && String(r.source || "").trim())
+    .map((r) => ({
+      source: String(r.source).trim(),
+      amount: Number(r.amount) || 0,
+      note: r.note ? String(r.note) : null,
+      received: !!r.received,
+    }));
 
   const f = fields;
   const existing = await tenantQuery(
@@ -192,15 +214,16 @@ export const POST = withCabinet(async (req, { cabinet }) => {
   if (existing.length > 0) {
     const sets = colNames.map((c, i) => `${c} = $${i + 1}`).join(", ");
     await tenantQuery(
-      `UPDATE tenant.balance_snapshot SET ${sets}, note = $${colNames.length + 1} WHERE id = $${colNames.length + 2}`,
-      [...colVals, note || null, existing[0].id]
+      `UPDATE tenant.balance_snapshot SET ${sets}, note = $${colNames.length + 1},
+         receivables_list = $${colNames.length + 3}::jsonb WHERE id = $${colNames.length + 2}`,
+      [...colVals, note || null, existing[0].id, JSON.stringify(receivablesList)]
     );
   } else {
     const placeholders = colNames.map((_, i) => `$${i + 2}`).join(", ");
     await tenantQuery(
-      `INSERT INTO tenant.balance_snapshot (cabinet_id, as_of_date, ${colNames.join(",")}, note)
-       VALUES (current_setting('app.cabinet_id')::bigint, $1, ${placeholders}, $${colNames.length + 2})`,
-      [as_of_date, ...colVals, note || null]
+      `INSERT INTO tenant.balance_snapshot (cabinet_id, as_of_date, ${colNames.join(",")}, note, receivables_list)
+       VALUES (current_setting('app.cabinet_id')::bigint, $1, ${placeholders}, $${colNames.length + 2}, $${colNames.length + 3}::jsonb)`,
+      [as_of_date, ...colVals, note || null, JSON.stringify(receivablesList)]
     );
   }
 
@@ -223,9 +246,10 @@ export const POST = withCabinet(async (req, { cabinet }) => {
     );
   }
 
-  // Ответ — тот же набор полей, что у GET, чтобы фронт обновил состояние без
-  // перезагрузки (он парсит d.catalog/d.accounts/d.*Breakdown через if (d.*)).
-  return NextResponse.json({ ok: true, as_of_date, accounts, catalog: [] });
+  // Ответ — только подтверждение. Фронт (автосохранение, 21.11.2026) форму из ответа НЕ перезаписывает:
+  // пока летел запрос, человек мог печатать дальше. Раньше тут был `catalog: []`, и фронт по нему
+  // обнулял список счетов на экране — следующее сохранение стирало счета даты из БД.
+  return NextResponse.json({ ok: true, as_of_date, saved_at: new Date().toISOString() });
 }, { requireRole: 'owner' });
 
 // DELETE ?id=N → soft-delete счёта из каталога (archived=1).

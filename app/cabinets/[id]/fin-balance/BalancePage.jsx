@@ -1,7 +1,7 @@
 "use client";
 import { C, soft } from "@/lib/palette.js";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine } from "recharts";
 
@@ -15,6 +15,12 @@ import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianG
 //  Счета ИП/физлица (заявка №38-счета, 2026-06-25): «Деньги на счетах» = авто-сумма
 //  всех счетов (решение «Заменить сумму»). Каталог счётов редактируемый — тянется
 //  во все снапшоты; add/rename/soft-delete через /api/balance-accounts.
+//
+//  Автосохранение (21.11.2026, владелец дважды терял ввод, забыв «Сохранить снапшот»): любая правка
+//  помечает форму «грязной» → через AUTOSAVE_MS снапшот уходит на сервер сам. Перед сменой даты —
+//  принудительная запись; при уходе со страницы — fetch keepalive. Запросы идут строго по очереди
+//  (saveChainRef): DELETE+INSERT счетов параллельно упёрлись бы в уникальный ключ. Ответ POST форму
+//  не перезаписывает — человек мог печатать дальше.
 // =====================================================================
 
 const FONT = "system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
@@ -23,6 +29,8 @@ const money = (v) =>
     ? "—"
     : new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 }).format(v) + " ₽";
 const today = () => new Date().toISOString().slice(0, 10);
+const AUTOSAVE_MS = 1000;
+const hhmm = (d) => d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
 // Поля, которые НЕ редактируются (read-only авто-расчёт):
 //   cash_on_hand  = сумма счетов ИП/физлица
@@ -57,8 +65,15 @@ export default function BalancePage({ cabinetId }) {
   const [available, setAvailable] = useState([]);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [savedMsg, setSavedMsg] = useState(null);
+  // Автосохранение: dirty — есть правки, не ушедшие на сервер; saveState — idle|saving|saved|error.
+  const [dirty, setDirty] = useState(false);
+  const [saveState, setSaveState] = useState("idle");
+  const [savedAt, setSavedAt] = useState(null);
+  const [saveErr, setSaveErr] = useState(null);
+  const editSeqRef = useRef(0);          // растёт на каждую правку; запись снимает dirty, только если правок после неё не было
+  const saveChainRef = useRef(Promise.resolve());
+  const payloadRef = useRef(null);       // последняя полезная нагрузка — для записи при уходе со страницы
+  const dirtyRef = useRef(false);
 
   // Форма активов/пассивов (cash_on_hand — вычисляется из счетов, read-only в форме).
   const [form, setForm] = useState(emptyForm());
@@ -107,6 +122,9 @@ export default function BalancePage({ cabinetId }) {
       setInTransit(data.inTransitBreakdown || { total: 0, count: 0, items: [] });
       // «Деньги в кабинете МП» по API (расшифровка mp_balance).
       setMpBal(data.mpBalanceBreakdown || { wb: 0, ozon: 0, yandex: 0, total: 0, cached: false });
+      setDirty(false);
+      setSaveState("idle");
+      setSaveErr(null);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -131,38 +149,97 @@ export default function BalancePage({ cabinetId }) {
   const accountsSum = accounts.reduce((s, a) => s + (Number(a.amount) || 0), 0);
   const formWithStock = { ...form, cash_on_hand: accountsSum, stock_value: stockBr.total, ff_stock: ffStockBr.total, stock_in_transit: inTransit.total, mp_balance: mpBal.total };
 
-  async function save() {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { alert("Дата должна быть ГГГГ-ММ-ДД"); return; }
-    setSaving(true);
-    setSavedMsg(null);
-    try {
-      const r = await fetch(`/api/cabinets/${cabinetId}/balance`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          as_of_date: date,
-          fields: formWithStock,
-          note: note || null,
-          accounts: accounts.map((a) => ({ subject: a.subject, account_name: a.account_name, amount: Number(a.amount) || 0 })),
-          receivables: receivables.map((r) => ({ source: r.source, amount: Number(r.amount) || 0, note: r.note || null, received: r.received ? 1 : 0 })),
-        }),
-      });
-      const d = await r.json();
-      if (!r.ok || d.error) { alert("Не сохранилось: " + (d.error || "")); return; }
-      setSnap(d.snapshot);
-      setAccounts(buildAccountsState(d.catalog || catalog, d.accounts || []));
-      if (d.receivables) setReceivables(d.receivables.map((r) => ({ source: r.source, amount: r.amount, note: r.note || "", received: !!r.received })));
-      if (d.stockBreakdown) setStockBr(d.stockBreakdown);
-      if (d.ffStockBreakdown) setFfStockBr(d.ffStockBreakdown);
-      if (d.inTransitBreakdown) setInTransit(d.inTransitBreakdown);
-      if (d.mpBalanceBreakdown) setMpBal(d.mpBalanceBreakdown);
-      setSavedMsg(`✅ Снапшот на ${date} сохранён`);
-      loadHistory();
-    } catch (e) {
-      alert("Ошибка: " + e.message);
-    } finally {
-      setSaving(false);
+  // Полезная нагрузка снапшота из текущего состояния.
+  function buildPayload() {
+    return {
+      as_of_date: date,
+      fields: formWithStock,
+      note: note || null,
+      accounts: accounts.map((a) => ({ subject: a.subject, account_name: a.account_name, amount: Number(a.amount) || 0 })),
+      receivables: receivables.map((r) => ({ source: r.source, amount: Number(r.amount) || 0, note: r.note || null, received: !!r.received })),
+    };
+  }
+  payloadRef.current = buildPayload();
+  dirtyRef.current = dirty;
+
+  // Любая правка пользователя — через markDirty (загрузка снапшота грязной форму не делает).
+  function markDirty() {
+    editSeqRef.current += 1;
+    setDirty(true);
+  }
+
+  // Записать текущее состояние. Запросы — в очередь, не параллельно.
+  function save() {
+    const payload = buildPayload();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(payload.as_of_date)) return Promise.resolve(false);
+    const seq = editSeqRef.current;
+    const run = async () => {
+      setSaveState("saving");
+      try {
+        const r = await fetch(`/api/cabinets/${cabinetId}/balance`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+        if (editSeqRef.current === seq) setDirty(false);
+        setSaveErr(null);
+        setSaveState("saved");
+        setSavedAt(new Date());
+        setAvailable((prev) => (prev.includes(payload.as_of_date) ? prev : [...prev, payload.as_of_date].sort().reverse()));
+        setSnap((prev) => (prev && prev.as_of_date === payload.as_of_date ? prev : { ...(prev || {}), as_of_date: payload.as_of_date }));
+        loadHistory();
+        return true;
+      } catch (e) {
+        console.error("balance: save", e);
+        setSaveErr(e.message || String(e));
+        setSaveState("error");
+        return false;
+      }
+    };
+    const p = saveChainRef.current.then(run);
+    saveChainRef.current = p.catch(() => {});
+    return p;
+  }
+
+  // Автосохранение: через AUTOSAVE_MS после последней правки.
+  useEffect(() => {
+    if (!dirty || loading) return;
+    const t = setTimeout(() => { save(); }, AUTOSAVE_MS);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dirty, loading, form, note, accounts, receivables, date]);
+
+  // Уход со страницы (закрытие вкладки / переход по меню) с несохранённым — дописать keepalive-запросом.
+  useEffect(() => {
+    const flush = () => {
+      if (!dirtyRef.current || !payloadRef.current) return;
+      try {
+        fetch(`/api/cabinets/${cabinetId}/balance`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payloadRef.current),
+          keepalive: true,
+        });
+        dirtyRef.current = false;
+      } catch (e) {
+        console.error("balance: flush on leave", e);
+      }
+    };
+    const onBeforeUnload = () => flush();
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => { window.removeEventListener("beforeunload", onBeforeUnload); flush(); };
+  }, [cabinetId]);
+
+  // Смена даты: сначала дописать текущую, потом грузить новую.
+  async function changeDate(d) {
+    if (!d || d === date) return;
+    if (dirty) {
+      const ok = await save();
+      if (!ok && !confirm("Правки на " + date + " не сохранились. Всё равно перейти на другую дату (правки пропадут)?")) return;
     }
+    setDate(d);
   }
 
   // --- Каталог: добавить / переименовать / удалить счёт. ---
@@ -179,7 +256,7 @@ export default function BalancePage({ cabinetId }) {
       if (!r.ok || d.error) { alert("Не удалось добавить: " + (d.error || "")); return; }
       // Перезагружаем каталог и аккуратно добавляем новый счёт в форму с суммой 0.
       const cat = await reloadCatalog();
-      setAccounts(buildAccountsState(cat, accounts));
+      setAccounts((prev) => buildAccountsState(cat, prev));
     } catch (e) {
       alert("Ошибка: " + e.message);
     }
@@ -198,6 +275,7 @@ export default function BalancePage({ cabinetId }) {
       // Локально переименовываем и в форме (сумма сохраняется), и в каталоге.
       setAccounts((prev) => prev.map((a) => (a.id === id ? { ...a, account_name: clean } : a)));
       setCatalog((prev) => prev.map((c) => (c.id === id ? { ...c, account_name: clean } : c)));
+      markDirty(); // суммы на дату хранятся по названию — переписать снапшот под новое имя
     } catch (e) {
       alert("Ошибка: " + e.message);
     }
@@ -209,21 +287,26 @@ export default function BalancePage({ cabinetId }) {
       const d = await r.json();
       if (!r.ok || d.error) { alert("Не удалось удалить: " + (d.error || "")); return; }
       const cat = await reloadCatalog();
-      setAccounts(buildAccountsState(cat, accounts));
+      setAccounts((prev) => buildAccountsState(cat, prev));
+      markDirty();
     } catch (e) {
       alert("Ошибка: " + e.message);
     }
   }
   async function reloadCatalog() {
-    const r = await fetch(`/api/cabinets/${cabinetId}/balance`);
+    // GET отдаёт каталог в поле catalog (раньше читалось несуществующее items → пустой каталог →
+    // суммы всех счетов на экране обнулялись при добавлении/удалении счёта).
+    const r = await fetch(`/api/cabinets/${cabinetId}/balance?date=${date}`);
     const d = await r.json();
-    const cat = d.items || [];
+    if (!r.ok || d.error || !Array.isArray(d.catalog)) throw new Error(d.error || "каталог не загрузился");
+    const cat = d.catalog;
     setCatalog(cat);
     return cat;
   }
 
   // Установить сумму счёта в локальной форме.
   function setAccountAmount(subject, accountName, value) {
+    markDirty();
     setAccounts((prev) =>
       prev.map((a) =>
         a.subject === subject && a.account_name === accountName
@@ -232,6 +315,14 @@ export default function BalancePage({ cabinetId }) {
       )
     );
   }
+
+  // Обёртки правок: всё, что меняет человек, помечает форму грязной (→ автосохранение).
+  const editForm = (f) => { markDirty(); setForm(f); };
+  const editNote = (v) => { markDirty(); setNote(v); };
+  const editReceivables = (u) => { markDirty(); setReceivables(u); };
+
+  // Снапшот на выбранную дату уже есть, или форма заполнена из более раннего.
+  const exact = snap?.as_of_date === date;
 
   // Расчётные totals из формы (live preview).
   const assetsTotal = sumCols(formWithStock, ASSETS.map(([k]) => k));
@@ -252,28 +343,34 @@ export default function BalancePage({ cabinetId }) {
       <div style={{ ...alertStyle, marginBottom: 16 }}>
         <strong>Баланс</strong> — бухгалтерский актив/пассив на дату (снапшот). Вводится вручную
         (НЕ авто-расчёт). Один снапшот на дату: повторный ввод на ту же дату = замена.
+        Правки <strong>сохраняются сами</strong> через секунду — кнопку нажимать не нужно.
         <strong> net_worth = активы − пассивы.</strong> «Деньги на счетах» = авто-сумма счетов
         ИП + Физлицо. Источник правды = дашборд, Sheets = backup.
       </div>
 
-      {/* Селектор даты + сохранение */}
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 16 }}>
+      {/* Селектор даты + статус автосохранения */}
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 8 }}>
         <Field label="Снапшот на дату">
-          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={inputStyle} />
+          <input type="date" value={date} onChange={(e) => changeDate(e.target.value)} style={inputStyle} />
         </Field>
         {available.length > 0 && (
           <Field label="Или выбрать существующий">
-            <select value={snap?.as_of_date || ""} onChange={(e) => setDate(e.target.value)} style={inputStyle}>
+            <select value={available.includes(date) ? date : ""} onChange={(e) => changeDate(e.target.value)} style={inputStyle}>
               <option value="">—</option>
               {available.map((d) => <option key={d} value={d}>{d}</option>)}
             </select>
           </Field>
         )}
-        <button onClick={save} disabled={saving} style={addBtnStyle}>
-          {saving ? "⏳" : "💾 Сохранить снапшот"}
-        </button>
-        {savedMsg && <span style={{ color: C.pos, fontSize: 13, alignSelf: "center" }}>{savedMsg}</span>}
+        <SaveStatus state={saveState} dirty={dirty} savedAt={savedAt} err={saveErr} onRetry={() => save()} />
       </div>
+      {!loading && !exact && (
+        <div style={{ fontSize: 12, color: C.warn, marginBottom: 12 }}>
+          {snap?.as_of_date
+            ? `На ${date} снапшота ещё нет — поля заполнены из снапшота на ${snap.as_of_date}. Любая правка сохранит снапшот на ${date}.`
+            : `Снапшотов ещё нет. Любая правка сохранит снапшот на ${date}.`}
+        </div>
+      )}
+      {!loading && exact && <div style={{ marginBottom: 12 }} />}
 
       {error && <div style={{ color: C.neg, margin: "0 0 12px" }}>⚠ {error}</div>}
 
@@ -286,8 +383,8 @@ export default function BalancePage({ cabinetId }) {
 
       {/* Две колонки: Активы | Пассивы */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
-        <SectionCard title="АКТИВЫ" rows={ASSETS} form={formWithStock} setForm={setForm} total={assetsTotal} totalColor={C.pos} loading={loading} stockBr={stockBr} inTransit={inTransit} mpBal={mpBal} />
-        <SectionCard title="ПАССИВЫ" rows={LIABILITIES.map(([k, l]) => [k, l, false])} form={form} setForm={setForm} total={liabTotal} totalColor={C.neg} loading={loading} />
+        <SectionCard title="АКТИВЫ" rows={ASSETS} form={formWithStock} setForm={editForm} total={assetsTotal} totalColor={C.pos} loading={loading} stockBr={stockBr} inTransit={inTransit} mpBal={mpBal} />
+        <SectionCard title="ПАССИВЫ" rows={LIABILITIES.map(([k, l]) => [k, l, false])} form={form} setForm={editForm} total={liabTotal} totalColor={C.neg} loading={loading} />
       </div>
 
       {/* Себестоимость остатков на складе/ФФ (расшифровка «Склад/ФФ») */}
@@ -296,7 +393,7 @@ export default function BalancePage({ cabinetId }) {
       {/* Дебиторка «ПОД ВОПРОСОМ» (в активы/net_worth НЕ входит) */}
       <ReceivablesCard
         receivables={receivables}
-        setReceivables={setReceivables}
+        setReceivables={editReceivables}
         loading={loading}
       />
 
@@ -311,7 +408,7 @@ export default function BalancePage({ cabinetId }) {
       />
 
       <Field label="Комментарий к снапшоту">
-        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="опц." style={{ ...inputStyle, width: "100%" }} />
+        <input value={note} onChange={(e) => editNote(e.target.value)} placeholder="опц." style={{ ...inputStyle, width: "100%" }} />
       </Field>
 
       {/* График истории net_worth */}
@@ -359,7 +456,7 @@ export default function BalancePage({ cabinetId }) {
                 const prev = history[i + 1];
                 const delta = prev ? (h.cash_on_hand ?? 0) - (prev.cash_on_hand ?? 0) : null;
                 return (
-                <tr key={h.as_of_date} style={{ borderBottom: `1px solid ${soft("line", 20)}`, cursor: "pointer" }} onClick={() => setDate(h.as_of_date)}>
+                <tr key={h.as_of_date} style={{ borderBottom: `1px solid ${soft("line", 20)}`, cursor: "pointer" }} onClick={() => changeDate(h.as_of_date)}>
                   <td style={{ padding: "8px 10px" }}>{h.as_of_date}</td>
                   <td style={tdRight}>{money(h.assets_total)}</td>
                   <td style={tdRight}>{money(h.liabilities_total)}</td>
@@ -822,6 +919,23 @@ function buildAccountsState(catalog, accs) {
 }
 
 // ---------------- UI-компоненты ----------------
+// Статус автосохранения рядом с датой.
+function SaveStatus({ state, dirty, savedAt, err, onRetry }) {
+  const base = { fontSize: 13, alignSelf: "center", padding: "6px 0" };
+  if (state === "saving") return <span style={{ ...base, color: C.muted }}>⏳ Сохраняю…</span>;
+  if (state === "error") {
+    return (
+      <span style={{ ...base, color: C.neg, display: "flex", gap: 8, alignItems: "center" }}>
+        ⚠ Не сохранилось{err ? `: ${err}` : ""}
+        <button onClick={onRetry} style={miniBtnStyle}>Повторить</button>
+      </span>
+    );
+  }
+  if (dirty) return <span style={{ ...base, color: C.warn }}>● Есть правки — сохраню через секунду</span>;
+  if (state === "saved" && savedAt) return <span style={{ ...base, color: C.pos }}>✓ Сохранено в {hhmm(savedAt)}</span>;
+  return <span style={{ ...base, color: C.faint }}>Правки сохраняются автоматически</span>;
+}
+
 function Header() {
   return (
     <div style={{ marginBottom: 14 }}>
