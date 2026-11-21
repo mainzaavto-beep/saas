@@ -525,6 +525,12 @@ Anthropic отвечает 403 «Request not allowed».
   (`source_ref='order:<id>:pay:<pid>'`/`order:<id>:ship:<sid>:cargo|ff`). Приёмка — по отправке на `/deliveries` (`ship_*`).
   В `cost_overrides`/`ff_inventory` не пишет. Старые `tenant.purchases` — архив «до 16.10», POST/DELETE → 410. Спека
   `docs/superpowers/specs/2026-10-27-purchase-orders-design.md`.
+  **Отметка «оплачено» прямо из заказа (с 21.11.2026, без миграций)** — у каждой оплаты и у логистики отправки
+  (`До МСК`/`МСК→ФФ`) кнопка-статус «Не оплачено / ✓ Оплачено ДД.ММ» (`PaidToggle.jsx`); POST `purchase-orders`
+  `dds_paid {ref, paid}` (owner/manager, ref только своего заказа) → `setPurchasePaidByRef` в `lib/paymentCalendarData.js`
+  (те же `markPaid`/`unmarkPaid`, что в календаре; роут сам `dds_movements` не трогает — гард `paymentCalendarGuard`). Над
+  таблицей оплат — статус заказа «Не оплачен / частично / полностью», полоса и суммы (¥ товара: оплачено / запланировано /
+  не внесено; ₽ по календарю). От этих отметок зависят «В производстве» и «Долг поставщикам» на «Балансе».
   **Документы заказа (с 02.11.2026, миграция 076)** — накладные карго/фабрик (PDF, фото, Excel, Word, ≤ 10 МБ; тип по
   расширению, HTML/SVG нельзя), байты в `tenant.purchase_order_files.data` (bytea, в ночном дампе). **Видит только
   owner** (решение владельца: менеджеры не должны увести контакты): роут `purchase-orders/files` — `requireRole 'owner'`

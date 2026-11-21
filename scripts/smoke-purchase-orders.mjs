@@ -65,8 +65,27 @@ try {
 
   // (a) Оплаченная предоплата: сумму/курс и удаление — 400, дату — можно.
   paidRef = `order:${orderId}:pay:${pre}`;
-  const mk = await admin.query(`UPDATE tenant.dds_movements SET status='paid', paid_at=now() WHERE cabinet_id=$1 AND source_ref=$2 AND status='planned'`, [CAB, paidRef]);
-  check('ДДС: предоплата отмечена оплаченной', mk.rowCount === 1, mk.rowCount);
+  // Отметка «оплачено» прямо из заказа (21.11.2026) — action dds_paid, те же markPaid/unmarkPaid, что в календаре.
+  const foreign = await P('dds_paid', { ref: `order:${orderId + 999999}:pay:${pre}`, paid: true });
+  check('dds_paid: чужой заказ → 400', foreign.status === 400, foreign);
+  const junk = await P('dds_paid', { ref: `order:${orderId}:pay:999999999`, paid: true });
+  check('dds_paid: нет такой оплаты → 404', junk.status === 404, junk);
+  const mk1 = await P('dds_paid', { ref: paidRef, paid: true });
+  const st = async (ref) => (await admin.query(`SELECT status FROM tenant.dds_movements WHERE cabinet_id=$1 AND source_ref=$2 AND status<>'archived'`, [CAB, ref])).rows[0]?.status;
+  check('dds_paid: отметить → paid', mk1.status === 200 && await st(paidRef) === 'paid', mk1);
+  const un = await P('dds_paid', { ref: paidRef, paid: false });
+  check('dds_paid: снять → planned', un.status === 200 && await st(paidRef) === 'planned', un);
+  const mk = await P('dds_paid', { ref: paidRef, paid: true });
+  check('ДДС: предоплата отмечена оплаченной (из заказа)', mk.status === 200 && await st(paidRef) === 'paid', mk);
+  const view = (await api(own, `purchase-orders?id=${orderId}`)).data;
+  check('GET заказа: dds несёт статус и сумму', view.dds.some((x) => x.source_ref === paidRef && x.status === 'paid' && x.amount > 0), view.dds);
+  const cargoRef = view.dds.find((x) => /:ship:\d+:cargo$/.test(x.source_ref))?.source_ref;
+  if (cargoRef) {
+    const c1 = await P('dds_paid', { ref: cargoRef, paid: true });
+    check('dds_paid: логистика отправки → paid', c1.status === 200 && await st(cargoRef) === 'paid', c1);
+    const c2 = await P('dds_paid', { ref: cargoRef, paid: false });
+    check('dds_paid: логистика снята → planned', c2.status === 200 && await st(cargoRef) === 'planned', c2);
+  } else check('есть строка логистики отправки для проверки', false, view.dds);
   const payAmt = await P('pay_update', { id: pre, amount: 4100 });
   check('оплачено: pay_update сумма → 400', payAmt.status === 400, payAmt);
   const payRate = await P('pay_update', { id: pre, rate: 12 });
@@ -105,7 +124,7 @@ try {
 } finally {
   if (orderId) {
     // Уборка — от админа: снять приёмку и удалить тестовый заказ целиком (строки ДДС → archived).
-    if (paidRef) await admin.query(`UPDATE tenant.dds_movements SET status='archived' WHERE cabinet_id=$1 AND source_ref=$2 AND status='paid'`, [CAB, paidRef]);
+    await admin.query(`UPDATE tenant.dds_movements SET status='archived' WHERE cabinet_id=$1 AND source_ref LIKE $2 AND status='paid'`, [CAB, `order:${orderId}:%`]);
     await admin.query(`UPDATE tenant.dds_movements SET status='archived' WHERE cabinet_id=$1 AND source_ref LIKE $2 AND status='planned'`, [CAB, `order:${orderId}:%`]);
     for (const t of ['purchase_shipment_lines']) await admin.query(`DELETE FROM tenant.${t} WHERE cabinet_id=$1 AND shipment_id IN (SELECT id FROM tenant.purchase_shipments WHERE cabinet_id=$1 AND order_id=$2)`, [CAB, orderId]);
     for (const t of ['purchase_shipments', 'purchase_order_payments', 'purchase_order_lines']) await admin.query(`DELETE FROM tenant.${t} WHERE cabinet_id=$1 AND order_id=$2`, [CAB, orderId]);

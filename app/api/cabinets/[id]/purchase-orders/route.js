@@ -10,7 +10,7 @@ import { validateOrderInput, validateLineInput, validatePaymentInput, validateSh
   checkShipQty, defaultShipmentLines, PAID_LOCK_MSG, payRef, paymentAmountChanged, shipmentMoneyLockError,
   shipmentHasPaid } from "@/lib/purchaseOrders.js";
 import { loadOrder, loadOrderView, listOrders, refreshOrderStatus, paidRefs } from "@/lib/purchaseOrdersData.js";
-import { syncOrderPayments, archiveOrderPayments } from "@/lib/paymentCalendarData.js";
+import { syncOrderPayments, archiveOrderPayments, setPurchasePaidByRef } from "@/lib/paymentCalendarData.js";
 import { searchCatalog, catalogLabel, catalogPhoto } from "@/lib/catalogSearch.js";
 import { stripOwnerOnly } from "@/lib/purchaseOrderFiles.js";
 import { OWNER_ORDER_ACTIONS, stripSupplierSecrets } from "@/lib/supplierPrivacy.js";
@@ -263,6 +263,26 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
     if (paid.has(payRef(orderId, cur.id))) return bad(PAID_LOCK_MSG);
     await tenantQuery(`UPDATE tenant.purchase_order_payments SET deleted_at = now(), updated_at = now() WHERE id = $1`, [cur.id]);
     await afterChange(orderId); // плановая строка ДДС → архив, оплаченная — остаётся (правило syncRefs)
+    return ok();
+  }
+
+  // ---- отметка «оплачено» прямо из заказа (21.11.2026, владелец) ----
+  // Та же строка платёжного календаря и те же markPaid/unmarkPaid, что у кнопки в календаре
+  // (setPurchasePaidByRef в lib/paymentCalendarData.js). ref — только своего заказа: оплата
+  // (order:<id>:pay:<pid>) либо логистика отправки (order:<id>:ship:<sid>:cargo|ff).
+  if (action === "dds_paid") {
+    const ref = String(b.ref || "");
+    const m = ref.match(/^order:(\d+):(pay:(\d+)|ship:(\d+):(cargo|ff))$/);
+    if (!m || Number(m[1]) !== Number(orderId)) return bad("платёж не из этого заказа");
+    if (m[3] && !bundle.payments.some((p) => Number(p.id) === Number(m[3]))) return bad("оплата не найдена", 404);
+    if (m[4] && !shipments.some((x) => Number(x.id) === Number(m[4]))) return bad("отправка не найдена", 404);
+    try {
+      const done = await setPurchasePaidByRef(ref, !!b.paid);
+      if (!done) return bad("в календаре нет этого платежа (сумма не заполнена?)", 404);
+    } catch (e) {
+      if (e?.status) return bad(e.message, e.status);
+      throw e;
+    }
     return ok();
   }
 

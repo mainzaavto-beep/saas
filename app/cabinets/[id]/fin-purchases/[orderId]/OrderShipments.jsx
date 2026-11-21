@@ -3,6 +3,7 @@ import { C, soft } from "@/lib/palette.js";
 import { useState } from "react";
 import { SHIP_STATUS_LABELS, cargoRub } from "@/lib/purchaseOrders.js";
 import { inp, btn } from "./styles";
+import PaidToggle from "./PaidToggle";
 
 const nf0 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
 const nf2 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
@@ -16,7 +17,8 @@ export default function OrderShipments({ d, post, busy, canEdit }) {
       <h2 style={{ fontSize: 16, margin: "0 0 8px" }}>Отправки</h2>
       {d.shipments.map((s) => (
         <Shipment key={s.id} s={s} c={calcBy.get(Number(s.id))} sl={d.shipmentLines.filter((x) => Number(x.shipment_id) === Number(s.id))}
-          lineBy={lineBy} post={post} busy={busy} canEdit={canEdit} rest={remainders(d)} />
+          lineBy={lineBy} post={post} busy={busy} canEdit={canEdit} rest={remainders(d)}
+          dds={d.dds || []} orderId={d.order.id} />
       ))}
       {canEdit && <NewShipment d={d} post={post} busy={busy} />}
     </section>
@@ -90,7 +92,7 @@ function NewShipment({ d, post, busy }) {
   );
 }
 
-function Shipment({ s, c, sl, lineBy, post, busy, canEdit, rest }) {
+function Shipment({ s, c, sl, lineBy, post, busy, canEdit, rest, dds, orderId }) {
   const [kg, setKg] = useState({ usd: "", rate: "" });
   const locked = s.status === "accepted";
   const totalKg = sl.reduce((t, x) => t + x.qty_shipped * (Number(lineBy.get(Number(x.line_id))?.weight_kg) || 0), 0);
@@ -115,6 +117,19 @@ function Shipment({ s, c, sl, lineBy, post, busy, canEdit, rest }) {
         {field("ship_dt", "Отправлена", 140, "date")}{field("eta", "Ожидается", 140, "date")}{field("arrived_dt", "Прибыла", 140, "date")}
         {field("cargo_rub", "До МСК, ₽", 100)}{field("ff_rub", "МСК→ФФ, ₽", 100)}
       </div>
+      {["cargo", "ff"].some((k) => Number(s[`${k}_rub`]) > 0) && (
+        <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", fontSize: 12, color: C.muted, marginTop: 8 }}>
+          {[["cargo", "До МСК"], ["ff", "МСК→ФФ"]].filter(([k]) => Number(s[`${k}_rub`]) > 0).map(([k, l]) => {
+            const refKey = `order:${orderId}:ship:${s.id}:${k}`;
+            return (
+              <span key={k} style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                {l}: {nf0.format(Number(s[`${k}_rub`]))} ₽
+                <PaidToggle m={dds.find((x) => x.source_ref === refKey)} refKey={refKey} post={post} busy={busy} canEdit={canEdit} />
+              </span>
+            );
+          })}
+        </div>
+      )}
       {canEdit && (
         <div style={{ fontSize: 12, color: C.muted, margin: "8px 0" }}>
           Карго по весу: {nf2.format(totalKg)} кг ×
