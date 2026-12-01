@@ -4,7 +4,7 @@
 // скачивание TXT/CSV/PDF-этикеток, списание и возврат. Данные и запись — роут marking, строгость учёта — в БД.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { C, soft } from "@/lib/palette.js";
-import { LABEL_SIZES, LABEL_DEFAULT } from "@/lib/markingLabels.js";
+import { LABEL_SIZES, LABEL_DEFAULT, pdfParts } from "@/lib/markingLabels.js";
 
 const FONT = "system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
 const nf0 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
@@ -14,7 +14,8 @@ const btnMain = { ...btn, background: C.accent, color: "#fff", border: "none" };
 const th = { padding: "6px 8px", textAlign: "left", fontWeight: 600, fontSize: 12, color: C.muted, borderBottom: `1px solid ${C.line}` };
 const td = { padding: "6px 8px", verticalAlign: "top", borderBottom: `1px solid ${soft("line", 50)}` };
 const num = { ...td, textAlign: "right", whiteSpace: "nowrap" };
-const REASONS = { dup_in_db: "уже есть в базе", dup_in_file: "повтор в файле", wrong_gtin: "чужой GTIN", bad_format: "не разобрано" };
+const REASONS = { dup_in_db: "уже есть в базе", dup_in_file: "повтор в файле", wrong_gtin: "чужой GTIN", bad_format: "не разобрано",
+  no_tail: "нет криптохвоста 91/92 — для печати непригоден, выгрузите коды из СУЗ полностью" };
 const fmtDt = (s) => (s ? new Date(s.replace(" ", "T")).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" }) : "");
 
 function Modal({ title, onClose, children, wide }) {
@@ -33,14 +34,18 @@ function Modal({ title, onClose, children, wide }) {
   );
 }
 
-function Downloads({ cabinetId, issueId }) {
+// count — сколько кодов выдачи сейчас выдано: PDF больше PDF_PART_SIZE этикеток — частями.
+function Downloads({ cabinetId, issueId, count }) {
   const [label, setLabel] = useState(LABEL_DEFAULT);
-  const href = (f) => `/api/cabinets/${cabinetId}/marking?issue=${issueId}&format=${f}${f === "pdf" ? `&label=${label}` : ""}`;
+  const href = (f, part) => `/api/cabinets/${cabinetId}/marking?issue=${issueId}&format=${f}${f === "pdf" ? `&label=${label}&part=${part}` : ""}`;
+  const parts = Math.max(1, pdfParts(count));
   return (
     <span style={{ display: "inline-flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
       <a style={btn} href={href("txt")}>TXT</a>
       <a style={btn} href={href("csv")}>CSV</a>
-      <a style={btn} href={href("pdf")}>PDF</a>
+      {Array.from({ length: parts }, (_, i) => (
+        <a key={i} style={btn} href={href("pdf", i + 1)}>{parts > 1 ? `PDF ${i + 1}/${parts}` : "PDF"}</a>
+      ))}
       <select style={inp} value={label} onChange={(e) => setLabel(e.target.value)} title="Размер этикетки, мм">
         {Object.keys(LABEL_SIZES).map((k) => <option key={k} value={k}>{k.replace("x", "×")} мм</option>)}
       </select>
@@ -320,6 +325,7 @@ function UploadModal({ api, m, onClose }) {
             {c.dup_in_file > 0 && <> · повтор в файле: <b>{nf0.format(c.dup_in_file)}</b></>}
             {c.wrong_gtin > 0 && <> · чужой GTIN: <b style={{ color: C.neg }}>{nf0.format(c.wrong_gtin)}</b></>}
             {c.bad_format > 0 && <> · не разобрано: <b style={{ color: C.neg }}>{nf0.format(c.bad_format)}</b></>}
+            {c.no_tail > 0 && <> · без криптохвоста: <b style={{ color: C.neg }}>{nf0.format(c.no_tail)}</b></>}
           </div>
           {res.rejected.length > 0 && (
             <>
@@ -350,7 +356,7 @@ function IssueModal({ cabinetId, data, m, busy, post, onClose }) {
       {issued ? (
         <div style={{ display: "grid", gap: 10 }}>
           <div>Выдано <b>{v.qty}</b> кодов (выдача №{issued}). Скачайте файл для печати — его можно скачать снова на вкладке «Выдачи».</div>
-          <Downloads cabinetId={cabinetId} issueId={issued} />
+          <Downloads cabinetId={cabinetId} issueId={issued} count={Number(v.qty)} />
           <button style={btnMain} onClick={onClose}>Готово</button>
         </div>
       ) : (
@@ -423,7 +429,7 @@ function IssuesTable({ cabinetId, issues, canEdit, onCodes }) {
           <td style={td}>{i.createdBy || ""}</td>
           <td style={td}>{i.returned ? `возвр. ${i.returned}` : ""}{i.returned && i.spoiled ? " · " : ""}{i.spoiled ? `спис. ${i.spoiled}` : ""}</td>
           <td style={td}>{canEdit && <span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
-            {i.issuedNow > 0 && <Downloads cabinetId={cabinetId} issueId={i.id} />}
+            {i.issuedNow > 0 && <Downloads cabinetId={cabinetId} issueId={i.id} count={i.issuedNow} />}
             {onCodes && <button style={btn} onClick={() => onCodes(i)}>Коды…</button>}
           </span>}</td>
         </tr>

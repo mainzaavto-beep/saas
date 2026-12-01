@@ -121,6 +121,10 @@ try {
   const [u3, u4] = await Promise.all([upload(own, gtinId, 'a.csv', FILE), upload(own, gtinId, 'b.csv', FILE)]);
   check('две параллельные загрузки того же файла → 0 принятых, без 500', u3.status === 200 && u4.status === 200
     && u3.data.counts.accepted + u4.data.counts.accepted === 0, [u3.status, u4.status]);
+  const shortFile = `01${GTIN}21${serial(900)}\n${codeOf(0)}${GS}91SM01;лишнее\n`;
+  const u5 = await upload(own, gtinId, 'short.txt', shortFile);
+  check('код без криптохвоста → no_tail, отклонённые строки без хвоста', u5.status === 200 && u5.data.counts?.no_tail === 1
+    && u5.data.counts?.accepted === 0 && !JSON.stringify(u5.data).includes('SM01'), u5.data);
   check('PDF-файл не принимается → 400', (await upload(own, gtinId, 'codes.pdf', FILE)).status === 400);
   const cnt = (await admin.query(`SELECT count(*)::int AS n FROM tenant.marking_codes WHERE cabinet_id=$1 AND gtin=$2`, [CAB, GTIN])).rows[0].n;
   check('в базе ровно 50 кодов', cnt === 50, cnt);
@@ -155,6 +159,9 @@ try {
   const viewer = await tempUser('viewer');
   const codes1 = (await post(mgr, { action: 'issue_codes', issue_id: iss1 })).data.codes || [];
   check('коды выдачи — без полной строки КМ', codes1.length === 20 && codes1.every((c) => c.serialTail && !('full' in c)), codes1[0]);
+  check('владелец: code_ids не списком → 400, ничего не вернулось',
+    (await post(own, { action: 'return_issue', issue_id: iss1, code_ids: String(codes1[0].id) })).status === 400
+    && (await post(mgr, { action: 'issue_codes', issue_id: iss1 })).data.codes.filter((c) => c.status === 'issued').length === 20);
   check('менеджер: вернуть в свободные → 403', (await post(mgr, { action: 'return_issue', issue_id: iss1 })).status === 403);
   const sp = await post(mgr, { action: 'spoil', code_ids: codes1.slice(0, 2).map((c) => c.id), reason: 'смоук: порван' });
   check('менеджер: списал 2 кода', sp.status === 200 && sp.data.count === 2, sp);
@@ -178,6 +185,8 @@ try {
   let pages = -1;
   try { pages = (await PDFDocument.load(pdf.buf)).getPageCount(); } catch (e) { console.error('pdf', e.message); }
   check('PDF выдачи 1 открывается, страниц = 15', pdf.status === 200 && pages === 15, [pdf.status, pages]);
+  const p2 = await fetch(url(`?issue=${iss1}&format=pdf&part=2`), { headers: { cookie: own } });
+  check('PDF part=2 при 15 кодах → 400 (нет такой части)', p2.status === 400, p2.status);
   const csv = await download(own, iss2, 'csv');
   check('CSV выдачи 2: заголовок + 20 строк', csv.status === 200 && csv.buf.toString('utf8').split('\r\n').filter(Boolean).length === 21);
   check('GTIN с кодами не удаляется → 400', (await post(own, { action: 'gtin_delete', id: gtinId })).status === 400);

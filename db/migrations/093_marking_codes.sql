@@ -37,10 +37,13 @@ CREATE TABLE IF NOT EXISTS tenant.marking_uploads (
   dup_in_file INTEGER NOT NULL DEFAULT 0,
   wrong_gtin  INTEGER NOT NULL DEFAULT 0,
   bad_format  INTEGER NOT NULL DEFAULT 0,
+  no_tail     INTEGER NOT NULL DEFAULT 0, -- коды без криптохвоста 91/92 (для печати непригодны)
   created_by  BIGINT,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (cabinet_id, id)
 );
+
+ALTER TABLE tenant.marking_uploads ADD COLUMN IF NOT EXISTS no_tail INTEGER NOT NULL DEFAULT 0;
 
 -- Выдача кодов: кому (поставщик из справочника либо текст), сколько, возвращено.
 CREATE TABLE IF NOT EXISTS tenant.marking_issues (

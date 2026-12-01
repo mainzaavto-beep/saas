@@ -3,7 +3,8 @@
 //   GET                         → { rows, issues, models, suppliers, members, role } — без полных строк КМ
 //   GET ?candidates=1           → GTIN из карточек WB/Ozon, ещё не заведённые
 //   GET ?uploads=<gtinId>       → история загрузок GTIN
-//   GET ?issue=<id>&format=txt|csv|pdf[&label=58x40] → файл выдачи (только выданные сейчас коды); наблюдатель — 403
+//   GET ?issue=<id>&format=txt|csv|pdf[&label=58x40][&part=N] → файл выдачи (только выданные сейчас коды); наблюдатель — 403;
+//       PDF — частями по PDF_PART_SIZE этикеток (генерация синхронная), part с 1
 //   POST multipart action=upload, gtin_id, file (.txt/.csv ≤ 20 МБ) → итог загрузки
 //   POST JSON action: gtin_add | gtin_update | gtin_delete | issue | spoil | return_issue (только owner) | issue_codes
 // Поставщик-получатель не-владельцу — условным именем (loadPrivacy). Справочник наружу — только id/код/название.
@@ -12,12 +13,13 @@ import { withCabinet } from "@/lib/withCabinet.js";
 import { tenantQuery } from "@/lib/db.js";
 import { loadDirectory } from "@/lib/purchaseItemsData.js";
 import { loadPrivacy, loadSuppliers } from "@/lib/suppliersData.js";
-import { buildMarkingRows, splitCodeLines, validateIssueInput } from "@/lib/marking.js";
+import { buildMarkingRows, splitCodeLines, validateIssueInput, parseReturnCodeIds } from "@/lib/marking.js";
 import {
   loadGtins, gtinCandidates, addGtin, updateGtin, deleteGtin, codeCounts, uploadCodes, listUploads,
   issueCodes, issueCodesForExport, listIssueCodes, listIssues, spoilCodes, returnIssue, loadMarkingNeed,
 } from "@/lib/markingData.js";
 import { codesTxt, codesCsv, labelsPdf, LABEL_SIZES, LABEL_DEFAULT } from "@/lib/markingExport.js";
+import { PDF_PART_SIZE, pdfParts } from "@/lib/markingLabels.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -68,7 +70,12 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     if (format === "txt") return new NextResponse(codesTxt(data.codes), { headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
     if (format === "csv") return new NextResponse(codesCsv(data.codes, { model, size }), { headers: { ...headers, "Content-Type": "text/csv; charset=utf-8" } });
     const label = LABEL_SIZES[url.searchParams.get("label")] ? url.searchParams.get("label") : LABEL_DEFAULT;
-    const pdf = await labelsPdf(data.codes, { model: a?.name ? `${a.code} ${a.name}` : model, size, labelSize: label });
+    const part = posId(url.searchParams.get("part") ?? 1);
+    const parts = pdfParts(data.codes.length);
+    if (!part || part > Math.max(parts, 1)) return bad(`нет такой части PDF (всего частей: ${parts})`);
+    const slice = data.codes.slice((part - 1) * PDF_PART_SIZE, part * PDF_PART_SIZE);
+    if (parts > 1) headers["Content-Disposition"] = `attachment; filename="marking-${data.issue.gtin}-${id}-part${part}of${parts}.pdf"`;
+    const pdf = await labelsPdf(slice, { model: a?.name ? `${a.code} ${a.name}` : model, size, labelSize: label });
     return new NextResponse(Buffer.from(pdf), { headers: { ...headers, "Content-Type": "application/pdf" } });
   }
 
@@ -148,7 +155,9 @@ export const POST = withCabinet(async (req, { cabinet, session }) => {
       if (cabinet.role !== "owner") return bad("вернуть коды в свободные может только владелец", 403);
       const id = posId(b.issue_id);
       if (!id) return bad("issue_id required");
-      return done(await returnIssue(id, Array.isArray(b.code_ids) ? b.code_ids : null, userId), (r) => ({ count: r.count }));
+      const sel = parseReturnCodeIds(b.code_ids);
+      if (sel.error) return bad(sel.error);
+      return done(await returnIssue(id, sel.ids, userId), (r) => ({ count: r.count }));
     }
     case "issue_codes": {
       const id = posId(b.issue_id);
