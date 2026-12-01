@@ -902,7 +902,7 @@ _OZ_PRODUCT_COLS = ["product_id", "offer_id", "name", "barcode", "fbo_sku", "cat
                     "brand", "visibility", "commission_pct", "weight", "length", "width",
                     "height", "volume_weight", "logistics_fbo_tariff", "last_mile_pct",
                     "vat", "price", "old_price", "im_url", "description_category_id", "type_name",
-                    "model_id", "color", "size"]
+                    "model_id", "color", "size", "barcodes"]
 # Пустой ответ атрибутов не затирает модель/цвет/размер (как name) — 20.10.2026.
 _OZ_COALESCE_COLS = {"name", "model_id", "color", "size"}
 

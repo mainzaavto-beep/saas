@@ -183,6 +183,7 @@ def collect(visibility="ALL"):
                 int(pid), item.get("name") or str(pid),
                 offer_id=item.get("offer_id"),
                 barcode=barcodes[0] if barcodes else None,
+                barcodes=[str(b) for b in barcodes] or None,  # все ШК: GTIN Честного знака (093)
                 fbo_sku=fbo_sku,
                 brand=item.get("brand"),
                 visibility=item.get("visibility") or visibility,
