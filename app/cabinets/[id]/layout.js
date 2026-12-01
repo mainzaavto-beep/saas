@@ -14,6 +14,7 @@ import CabinetFrame from "./CabinetFrame.jsx";
 import { NAV, navForRole, withSalesPlanItems } from "@/lib/cabinetNav.js";
 import { salesPlanItems } from "@/lib/salesPlanNav.js";
 import { planInDirectorySql } from "@/lib/salesPlanDirectory.js";
+import { isOpsUser } from "@/lib/fileExchange.js";
 import "./cabinet.css";
 
 export const dynamic = "force-dynamic";
@@ -256,6 +257,8 @@ export default async function CabinetLayout({ children, params }) {
           <Link href="/onboarding" className="topnav-sublink">+ Новый проект</Link>
         </div>
       </div>
+      {/* Обмен файлами с Claude — только владелец сервиса (SAAS_OPS_USER_IDS), страница /files. */}
+      {isOpsUser(session.user_id) && <Link href="/files" className="topbar-action" title="Обмен файлами с Claude">📁</Link>}
       <Link href={`${basePath}/alerts`} className="topbar-action" title="Оповещения">🔔</Link>
       <Link href={`${basePath}/whats-new`} className="topbar-action" title="Что нового">✨</Link>
       <ThemeToggle />

@@ -59,6 +59,11 @@ try {
   check('не владелец сервиса: список → 403', (await fetch(`${BASE}/api/files`, { headers: { cookie: stranger } })).status === 403);
   check('не владелец сервиса: скачать → 403', (await fetch(`${BASE}/api/files?name=${encodeURIComponent(NAME)}`, { headers: { cookie: stranger } })).status === 403);
   check('не владелец сервиса: загрузить → 403', (await up(stranger, 'x.txt', 'x')).status === 403);
+  const page = async (cookie) => (await fetch(`${BASE}/cabinets/1/marking`, { headers: { cookie }, redirect: 'manual' })).text();
+  check('в шапке кабинета у владельца сервиса есть ссылка 📁 на /files', /href="\/files"/.test(await page(own)));
+  await admin.query(`INSERT INTO auth.memberships (user_id, cabinet_id, role) VALUES ($1, 1, 'manager')`, [tmpUser]);
+  check('у менеджера кабинета ссылки на /files нет', !/href="\/files"/.test(await page(stranger)));
+  await admin.query('DELETE FROM auth.memberships WHERE user_id = $1', [tmpUser]);
   check('без входа → 401', (await fetch(`${BASE}/api/files`)).status === 401);
   for (const n of [NAME, NAME.replace('.txt', ' (2).txt')]) {
     const r = await fetch(`${BASE}/api/files?name=${encodeURIComponent(n)}`, { method: 'DELETE', headers: { cookie: own } });
@@ -67,7 +72,10 @@ try {
 } catch (e) {
   console.error(e); failed++;
 } finally {
-  if (tmpUser) await admin.query('DELETE FROM auth.users WHERE user_id = $1', [tmpUser]);
+  if (tmpUser) {
+    await admin.query('DELETE FROM auth.memberships WHERE user_id = $1', [tmpUser]);
+    await admin.query('DELETE FROM auth.users WHERE user_id = $1', [tmpUser]);
+  }
   await admin.end();
 }
 console.log(failed ? `\nFAILED: ${failed}` : '\nALL PASS');
