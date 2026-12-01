@@ -75,7 +75,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     if (!part || part > Math.max(parts, 1)) return bad(`нет такой части PDF (всего частей: ${parts})`);
     const slice = data.codes.slice((part - 1) * PDF_PART_SIZE, part * PDF_PART_SIZE);
     if (parts > 1) headers["Content-Disposition"] = `attachment; filename="marking-${data.issue.gtin}-${id}-part${part}of${parts}.pdf"`;
-    const pdf = await labelsPdf(slice, { model: a?.name ? `${a.code} ${a.name}` : model, size, labelSize: label });
+    const pdf = await labelsPdf(slice, { model, modelName: a?.name || "", size, labelSize: label, startNo: (part - 1) * PDF_PART_SIZE + 1 });
     return new NextResponse(Buffer.from(pdf), { headers: { ...headers, "Content-Type": "application/pdf" } });
   }
 
