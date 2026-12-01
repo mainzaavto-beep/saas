@@ -86,7 +86,7 @@ const foreign = async () => (await admin.query(
 
 const foreignBefore = await foreign();
 const supMark = await supplierMark(admin, CAB);
-let articleId = null, gtinId = null, supId = null;
+let articleId = null, gtinId = null, supId = null, strayGtinId = null;
 const tempUsers = [];
 async function tempUser(role) {
   const [u] = (await admin.query(`INSERT INTO auth.users (email, password_hash, name, email_verified_at)
@@ -112,6 +112,19 @@ try {
   gtinId = add.data.id;
   check('тот же GTIN второй раз → 400', (await post(own, { action: 'gtin_add', gtin: GTIN, article_id: Number(articleId), size: 'M' })).status === 400);
   check('GTIN с битой контрольной → 400', (await post(own, { action: 'gtin_add', gtin: GTIN.slice(0, 13) + ((+GTIN[13] + 1) % 10), article_id: Number(articleId), size: 'L' })).status === 400);
+
+  // GTIN из карточки WB с чужим размером → отказ (проверка по карточкам). Берём ещё не заведённый.
+  const wbg = (await admin.query(`SELECT b.barcode, b.tech_size, b.nm_id FROM tenant.wb_barcodes b
+      WHERE b.cabinet_id = $1 AND b.barcode ~ '^0?46' AND COALESCE(b.tech_size, '') <> ''
+        AND NOT EXISTS (SELECT 1 FROM tenant.marking_gtins g WHERE g.cabinet_id = b.cabinet_id AND g.deleted_at IS NULL
+                        AND ltrim(g.gtin, '0') = ltrim(b.barcode, '0')) LIMIT 1`, [CAB])).rows[0];
+  if (wbg) {
+    const wrong = await post(own, { action: 'gtin_add', gtin: wbg.barcode, article_id: Number(articleId), size: `${wbg.tech_size}-не-тот` });
+    if (wrong.status === 200) strayGtinId = wrong.data.id;
+    check(`GTIN карточки WB ${wbg.nm_id} с чужим размером → 400 с пояснением`, wrong.status === 400
+      && /WB/.test(wrong.data.error || '') && wrong.data.error.includes(`размер ${wbg.tech_size}`), wrong);
+  } else console.log('SKIP  нет свободного GTIN в карточках WB для проверки размера');
+  check('перепривязка своего GTIN (нет в карточках) → 200', (await post(own, { action: 'gtin_update', id: gtinId, size: 'M' })).status === 200);
 
   // 1. Загрузка и повтор того же файла.
   const u1 = await upload(own, gtinId, 'codes.txt', '﻿' + FILE);
@@ -200,6 +213,8 @@ try {
     await admin.query(`DELETE FROM tenant.marking_uploads WHERE cabinet_id=$1 AND gtin_id=$2`, [CAB, gtinId]);
   }
   await admin.query(`DELETE FROM tenant.marking_gtins WHERE cabinet_id=$1 AND gtin=$2`, [CAB, GTIN]);
+  if (strayGtinId) await admin.query(`DELETE FROM tenant.marking_gtins WHERE cabinet_id=$1 AND id=$2
+    AND NOT EXISTS (SELECT 1 FROM tenant.marking_codes c WHERE c.cabinet_id=$1 AND c.gtin_id=$2)`, [CAB, strayGtinId]);
   if (articleId) await admin.query(`DELETE FROM tenant.supplier_articles WHERE cabinet_id=$1 AND id=$2`, [CAB, articleId]);
   if (supId) await admin.query(`DELETE FROM tenant.suppliers WHERE cabinet_id=$1 AND id=$2`, [CAB, supId]);
   await supplierSweep(admin, CAB, supMark);
