@@ -1879,3 +1879,45 @@ def ozon_supply_orders_with_items_terminal():
         (list(_OZ_SUPPLY_TERMINAL_STATES),))
     return {int(r["order_id"]) for r in rows}
 
+
+
+# ── Карта доставки WB (миграция 094, сборщик wb_delivery_probe) ─────────────────────────────
+
+def wb_delivery_targets() -> list:
+    """Активные WB-товары кабинета с остатком на WB (quantity > 0) в последнем снимке wb_daily_stock.
+    Активность — tenant.item_status (platform='wb'), нет записи → активен."""
+    rows = query(
+        """WITH last AS (SELECT max(date) d FROM tenant.wb_daily_stock WHERE cabinet_id = %s)
+           SELECT s.nm_id FROM tenant.wb_daily_stock s, last
+            WHERE s.cabinet_id = %s AND s.date = last.d AND s.quantity > 0
+              AND COALESCE((SELECT i.status FROM tenant.item_status i
+                             WHERE i.cabinet_id = s.cabinet_id AND i.platform = 'wb' AND i.nm_id = s.nm_id
+                             ORDER BY i.updated_at DESC LIMIT 1), 'active') = 'active'
+            GROUP BY s.nm_id ORDER BY sum(s.quantity) DESC, s.nm_id""",
+        (_cabinet_id(), _cabinet_id()))
+    return [r["nm_id"] for r in rows]
+
+
+def wb_geo_points() -> list:
+    """Активные точки карты доставки с известным dest, по sort."""
+    return query("SELECT code, city, dest FROM shared.wb_geo_points "
+                 "WHERE is_active AND dest IS NOT NULL ORDER BY sort, code")
+
+
+_WB_DELIVERY_COLS = ["nm_id", "size_name", "wh_id", "dist_km", "hours", "time1", "time2", "qty_at_wh", "in_stock"]
+
+
+def replace_wb_delivery_point(day: str, point_code: str, rows: list) -> int:
+    """Снимок одной точки за день — одной транзакцией: удалить (кабинет, день, точка) и вставить заново."""
+    cid = _cabinet_id()
+    now = datetime.now(timezone.utc)
+    cols = ["cabinet_id", "probe_date", "point_code"] + _WB_DELIVERY_COLS + ["collected_at"]
+    with get_connection() as conn:
+        conn.execute("DELETE FROM tenant.wb_delivery_probe WHERE cabinet_id=%s AND probe_date=%s AND point_code=%s",
+                     (cid, day, point_code))
+        if rows:
+            with conn.cursor() as cur:
+                cur.executemany(
+                    f"INSERT INTO tenant.wb_delivery_probe ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))})",
+                    [[cid, day, point_code] + [r.get(c) for c in _WB_DELIVERY_COLS] + [now] for r in rows])
+    return len(rows)

@@ -83,6 +83,80 @@ def test_missing_nms():
     assert missing_nms(BATCH, {NM_FULL, NM_PARTIAL}) == set()
 
 
+# ── wb_delivery_probe.run на фейковом клиенте ─────────────────────────────────────────────
+import wb_delivery_probe as probe  # noqa: E402
+from wb_site_client import WbSiteBlocked  # noqa: E402
+
+POINTS = [{"code": "msk", "dest": 1}, {"code": "vvo", "dest": 2}]
+
+
+class FakeClient:
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def fetch_cards(self, dest, nm_ids):
+        self.calls.append((dest, list(nm_ids)))
+        return self.answer(dest, nm_ids)
+
+
+def _run(answer, nms=(NM_FULL,), points=POINTS):
+    written = []
+    fake = FakeClient(answer)
+    rc = probe.run(lambda: fake, points, list(nms), "2026-12-18", lambda d, c, rows: written.append((d, c, rows)))
+    return rc, written, fake
+
+
+def test_run_ok():
+    rc, w, _ = _run(lambda d, n: FULL)
+    assert rc == 0 and [c for _, c, _ in w] == ["msk", "vvo"]
+    assert all(d == "2026-12-18" and len(rows) == 5 for d, _, rows in w)
+
+
+def test_run_partial_when_point_blocked():
+    def ans(dest, nms):
+        if dest == 2:
+            raise WbSiteBlocked("403")
+        return FULL
+    rc, w, _ = _run(ans)
+    assert rc == 3 and [c for _, c, _ in w] == ["msk"]
+
+
+def test_run_all_blocked_raises():
+    def ans(dest, nms):
+        raise WbSiteBlocked("498")
+    try:
+        _run(ans)
+        raise AssertionError("ждали WbSiteBlocked, когда не снята ни одна точка")
+    except WbSiteBlocked:
+        pass
+
+
+def test_run_partial_when_nm_missing():
+    rc, w, _ = _run(lambda d, n: FULL, nms=(NM_FULL, 42))
+    assert rc == 3 and len(w) == 2 and all(len(rows) == 5 for _, _, rows in w)
+
+
+def test_run_shape_error_raises():
+    rc = None
+    try:
+        rc, w, _ = _run(lambda d, n: {"oops": 1})
+    except WbShapeError:
+        pass
+    assert rc is None, "WbShapeError должен вылететь наружу"
+
+
+def test_run_batches():
+    nms = list(range(1, 40))
+    rc, w, fake = _run(lambda d, n: {"products": [{"id": x, "sizes": []} for x in n]}, nms=nms, points=POINTS[:1])
+    assert rc == 0 and [len(n) for _, n in fake.calls] == [16, 16, 7]
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):
