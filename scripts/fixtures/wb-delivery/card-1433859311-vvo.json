@@ -1,0 +1,235 @@
+{
+ "products": [
+  {
+   "id": 1433859311,
+   "root": 1021857053,
+   "kindId": 2,
+   "brand": "JOIS",
+   "brandId": 312278614,
+   "siteBrandId": 0,
+   "colors": [
+    {
+     "name": "черный",
+     "id": 0
+    }
+   ],
+   "subjectId": 76,
+   "subjectParentId": 4,
+   "name": "Комплект нижнего белья кружевной",
+   "entity": "",
+   "matchId": 0,
+   "supplier": "JOIS",
+   "supplierId": 4128823,
+   "supplierRating": 4.7,
+   "supplierFlags": 3420128,
+   "pics": 21,
+   "picsUpdate": 15,
+   "rating": 5,
+   "reviewRating": 4.9,
+   "feedbacks": 399,
+   "panelPromoId": 1067701,
+   "volume": 14,
+   "weight": 0.1,
+   "viewFlags": 8590483473,
+   "mtype": 1,
+   "promotions": [
+    1003238,
+    1005085,
+    1006716,
+    1006734,
+    1007121,
+    1007124,
+    1007316,
+    1007666,
+    1008536,
+    1012069,
+    1018761,
+    1022641,
+    1023915,
+    1049415,
+    1053939,
+    1056991,
+    1059548,
+    1059556,
+    1066500,
+    1067701,
+    1070303,
+    1070304
+   ],
+   "sizes": [
+    {
+     "name": "46",
+     "origName": "L",
+     "rank": 752396,
+     "optionId": 2143336808,
+     "stocks": [
+      {
+       "wh": 5664561987,
+       "dtype": 6614249635848,
+       "ndtype": 197124,
+       "dist": 6456,
+       "qty": 1,
+       "priority": 8737,
+       "time1": 2,
+       "time2": 167
+      }
+     ],
+     "time1": 2,
+     "time2": 167,
+     "wh": 5664561987,
+     "dtype": 6614249635848,
+     "ndtype": 197124,
+     "dist": 6456,
+     "price": {
+      "basic": 232200,
+      "product": 172400,
+      "logistics": 0,
+      "return": 0,
+      "cashback": 0,
+      "wallet": 0
+     },
+     "saleConditions": 402653184
+    },
+    {
+     "name": "44",
+     "origName": "M",
+     "rank": 695988,
+     "optionId": 2143336809,
+     "stocks": [
+      {
+       "wh": 8327756441,
+       "dtype": 6614249635848,
+       "ndtype": 197124,
+       "dist": 7322,
+       "qty": 3,
+       "priority": 8423,
+       "time1": 3,
+       "time2": 177
+      }
+     ],
+     "time1": 3,
+     "time2": 177,
+     "wh": 8327756441,
+     "dtype": 6614249635848,
+     "ndtype": 197124,
+     "dist": 7322,
+     "price": {
+      "basic": 232200,
+      "product": 172400,
+      "logistics": 0,
+      "return": 0,
+      "cashback": 0,
+      "wallet": 0
+     },
+     "saleConditions": 402653184
+    },
+    {
+     "name": "42",
+     "origName": "S",
+     "rank": 638814,
+     "optionId": 2143336810,
+     "stocks": [
+      {
+       "wh": 8327756441,
+       "dtype": 6614249635848,
+       "ndtype": 197124,
+       "dist": 7322,
+       "qty": 21,
+       "priority": 8423,
+       "time1": 3,
+       "time2": 177
+      }
+     ],
+     "time1": 3,
+     "time2": 177,
+     "wh": 8327756441,
+     "dtype": 6614249635848,
+     "ndtype": 197124,
+     "dist": 7322,
+     "price": {
+      "basic": 232200,
+      "product": 172400,
+      "logistics": 0,
+      "return": 0,
+      "cashback": 0,
+      "wallet": 0
+     },
+     "saleConditions": 402653184
+    },
+    {
+     "name": "48",
+     "origName": "XL",
+     "rank": 796246,
+     "optionId": 2143336811,
+     "stocks": [
+      {
+       "wh": 6358792941,
+       "dtype": 6614249635848,
+       "ndtype": 197124,
+       "dist": 4860,
+       "qty": 1,
+       "priority": 9675,
+       "time1": 2,
+       "time2": 134
+      }
+     ],
+     "time1": 2,
+     "time2": 134,
+     "wh": 6358792941,
+     "dtype": 6614249635848,
+     "ndtype": 197124,
+     "dist": 4860,
+     "price": {
+      "basic": 232200,
+      "product": 172400,
+      "logistics": 0,
+      "return": 0,
+      "cashback": 0,
+      "wallet": 0
+     },
+     "saleConditions": 402653184
+    },
+    {
+     "name": "40",
+     "origName": "XS",
+     "rank": 580705,
+     "optionId": 2143336812,
+     "stocks": [
+      {
+       "wh": 6739114945,
+       "dtype": 6614249635848,
+       "ndtype": 197124,
+       "dist": 9177,
+       "qty": 1,
+       "priority": 7482,
+       "time1": 3,
+       "time2": 202
+      }
+     ],
+     "time1": 3,
+     "time2": 202,
+     "wh": 6739114945,
+     "dtype": 6614249635848,
+     "ndtype": 197124,
+     "dist": 9177,
+     "price": {
+      "basic": 232200,
+      "product": 172400,
+      "logistics": 0,
+      "return": 0,
+      "cashback": 0,
+      "wallet": 0
+     },
+     "saleConditions": 402653184
+    }
+   ],
+   "totalQuantity": 45,
+   "time1": 2,
+   "time2": 134,
+   "wh": 6358792941,
+   "dtype": 6614249635848,
+   "ndtype": 197124,
+   "dist": 4860
+  }
+ ]
+}
