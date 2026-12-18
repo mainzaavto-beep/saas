@@ -49,6 +49,7 @@ SaaS-аналитика для продавцов WB/Ozon. **Next.js 14** (App R
 | ДДС (журнал факта, отчёт по видам деятельности, счета, статьи) | `lib/dds.js`, `lib/ddsData.js`, `/fin-dds`, миграция 072 |
 | Задачи команды (доски по темам → колонки → задачи: исполнитель, срок, метки, чек-лист, чат; замена YouGile) | раздел меню «Команда» → `/tasks` (доски) и `/tasks-calendar` (календарь по срокам, цвет = исполнитель), `lib/teamTasks.js` (правила, тесты `lib/__tests__/teamTasks.test.mjs`), `lib/teamTasksData.js`, API `tasks`, миграция 077, смоук `node scripts/smoke-tasks.mjs 1` |
 | Калькулятор себестоимости (Китай → ФФ: ¥, карго $/кг, курсы; сохранённые расчёты, прикидка — не учёт) | `lib/costCalc.js`, `/cost-calc`, миграция 074, смоук `node scripts/smoke-cost-calc.mjs 1` |
+| Карта доставки WB (18.12.2026, миграция 094; обещанный витриной WB срок `time1+time2` по 12 городам × активные товары с остатком на WB × размеры — браузер на сервере (Playwright, временный контекст, `page.route` подменяет `dest`/`nm` в собственном запросе страницы `__internal/u-card/cards/v4/detail`; прямые запросы с IP сервера антибот режет); `dest` городов — из списка ПВЗ `all-poo-fr-v12.json` (`scripts/wb-delivery-find-dest.py`); снимок раз в сутки → `tenant.wb_delivery_probe`, точки — `shared.wb_geo_points`; рядом факт FBO «заказ → выкуп» по ФО (`wbSpeedByOkrug` с фильтром товара/размера, n < 10 → «мало данных»); контуры субъектов `public/geo/ru-subjects.json` — задача 8 плана, ждёт решения владельца по границам, до неё силуэт + точки; спека `docs/superpowers/specs/2026-12-17-wb-delivery-map-design.md`) | «Аналитика → Заказы → Доставка WB» `/wb-delivery`, ядро `lib/wbDelivery.js` (тесты `lib/__tests__/wbDelivery.test.mjs`), проекция `lib/ruProjection.js`, данные `lib/wbDeliveryData.js`, API `wb-delivery`, сборщик `worker/collectors/wb_delivery_probe.py` + `worker/wb_site_client.py` + разбор `wb_delivery_core.py` (селф-тест `wb_delivery_core_selftest.py`), регистрация — `SITE_COLLECTORS` в оркестраторе (не в `--all`/онбординге, без `WB_TOKEN`), режим `run_saas_collect.sh wbdelivery`, гард `scripts/test-wb-delivery-registration.py`, смоук `node scripts/smoke-wb-delivery.mjs 1` (только чтение) |
 | Сборщики (тянут данные из API МП) | `worker/collectors/*.py` |
 | Оркестратор воркера | `worker/orchestrator.py` |
 | Запуск воркера (systemd) | `/etc/systemd/system/saas-*.service` + `worker/run_saas_*.sh` |
@@ -243,6 +244,7 @@ Anthropic отвечает 403 «Request not allowed».
 | `saas-cabinet` | 06:00, 20:00 | кабинет Ozon: позиции по запросам + трафик по SKU (Playwright, профиль владельца, только чтение) |
 | `saas-backup` | 03:00 | дамп PG + копия вне сервера (restic → Yandex, дамп+код+секреты) |
 | `saas-triage` | каждые 15 мин | авторазбор падений: 2 failed подряд → `claude -p` (Sonnet, только чтение) → письмо + `/health` (≤3 запуска claude/сутки, включая повторы) |
+| `saas-wb-delivery` | 04:30 | карта доставки WB: обещанный витриной срок по 12 городам × товары × размеры (Playwright, `.venv-cabinet`, общий flock с `saas-cabinet`; ≈ 40 с на кабинет #1) |
 
 Логи: `/opt/agentsDB/logs/saas_worker.log`. Веб: `saas.service` (`next start -p 3200`).
 
