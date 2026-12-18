@@ -55,6 +55,11 @@ check('каждый товар-цель есть в rows или notOnWb', lost.l
 check('items = товары снимка', d.items.length === new Set(d.rows.map((x) => x.nm_id)).size);
 check('факт — FBO по ФО, n > 0', d.fact.length > 0 && d.fact.every((f) => f.n > 0), d.fact);
 check('история по точкам есть', Object.keys(d.history || {}).length > 0);
+const histMismatch = d.points.filter((p) => p.status === 'ok').filter((p) => {
+  const h = (d.history[p.code] || []).find((x) => x.date === d.snapshot.date);
+  return !h || Math.abs(h.hours - p.hours) > 1e-9;
+});
+check('история на дату снимка = срок точки (одна медиана по товарам)', histMismatch.length === 0, histMismatch.map((p) => p.code));
 
 // Фильтр по товару сужает и обещание, и факт.
 const nm = d.items[0]?.nmId;

@@ -18,6 +18,7 @@ export const NO_DATA = "var(--faint)";
 const LABEL_LEFT = new Set(["nsk"]);
 export const colorOf = (bucket) => (bucket == null ? NO_DATA : BUCKET_COLORS[bucket]);
 export const fmtH = (h) => (h == null ? "—" : `${Math.round(h)} ч`);
+export const STATUS_TEXT = { no_dest: "нет кода точки", no_data: "нет данных", out_of_stock: "нет в наличии" };
 export const fmtD = (h) => (h == null ? "" : `≈ ${(h / 24).toFixed(1).replace(".", ",")} дн`);
 
 export default function RegionMap({ subjects, fill, points, selected, onSelect }) {
@@ -50,10 +51,10 @@ export default function RegionMap({ subjects, fill, points, selected, onSelect }
         return (
           <g key={p.code} onClick={(e) => { e.stopPropagation(); onSelect({ subject: p.subject, point: p.code }); }} style={{ cursor: "pointer" }}>
             <circle cx={x} cy={y} r={sel ? 9 : 7} fill={colorOf(p.bucket)} stroke={sel ? C.ink : C.surface} strokeWidth="2">
-              <title>{`${p.city}: ${p.status === "ok" ? `${fmtH(p.hours)} ${fmtD(p.hours)}` : p.status === "no_dest" ? "нет кода точки" : "нет данных"}`}</title>
+              <title>{`${p.city}: ${p.status === "ok" ? `${fmtH(p.hours)} ${fmtD(p.hours)}` : STATUS_TEXT[p.status]}`}</title>
             </circle>
             <text x={LABEL_LEFT.has(p.code) ? x - 11 : x + 11} y={y + 4} textAnchor={LABEL_LEFT.has(p.code) ? "end" : "start"} fontSize="13" fill={C.ink} style={{ paintOrder: "stroke", stroke: "var(--bg)", strokeWidth: 3 }}>
-              {p.city} {p.status === "ok" ? fmtH(p.hours) : "—"}
+              {p.city} {p.status === "ok" ? fmtH(p.hours) : p.status === "out_of_stock" ? "нет в наличии" : "—"}
             </text>
           </g>
         );

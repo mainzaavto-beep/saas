@@ -33,6 +33,10 @@ def parse_card(resp, nm_ids):
             if name is None:
                 raise WbShapeError(f"nm {nm}: у размера нет origName/name")
             wh = s.get("wh")
+            if wh is None and (s.get("time1") is not None or s.get("stocks")):
+                # у размера без наличия WB не отдаёт ни wh, ни срока, stocks пуст; срок/остатки без wh —
+                # значит поле переименовали, а не «нет в наличии»
+                raise WbShapeError(f"nm {nm}, размер {name}: есть срок/остатки, но нет поля wh")
             if wh is None:
                 rows.append({"nm_id": nm, "size_name": str(name), "wh_id": None, "dist_km": None, "hours": None,
                              "time1": None, "time2": None, "qty_at_wh": None, "in_stock": False})

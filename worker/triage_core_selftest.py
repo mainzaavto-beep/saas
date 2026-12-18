@@ -91,6 +91,12 @@ rs = [run("ozon_finance", 1, "failed", 400), run(U, None, "failed", 380, kind="s
 p = m.plan_tick(rs, [], NOW)
 check([o["collector"] for o in p["open"]] == ["ozon_finance"], "эхо юнита (сборщик main упал в окне) не открывает")
 
+UW = "unit:saas-wb-delivery.service"
+rs = [run("wb_delivery_probe", 1, "failed", 1500, kind="wbdelivery"), run(UW, None, "failed", 1499, kind="systemd"),
+      run("wb_delivery_probe", 1, "failed", 60, kind="wbdelivery"), run(UW, None, "failed", 59, kind="systemd")]
+check([o["collector"] for o in m.plan_tick(rs, [], NOW)["open"]] == ["wb_delivery_probe"],
+      "эхо юнита saas-wb-delivery (сборщик wbdelivery упал в окне) не открывает")
+
 rs = [run("ozon_metrics_30m", 1, "failed", 395, kind="metrics30m"), run(U, None, "failed", 380, kind="systemd"),
       run(U, None, "failed", 180, kind="systemd")]
 opened = [o["collector"] for o in m.plan_tick(rs, [], NOW)["open"]]

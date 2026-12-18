@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { C, soft } from "@/lib/palette.js";
 import { useSort } from "@/lib/useSort.js";
 import { subjectFill, factCompare, worstItems, pointSummary, bucketOf, MIN_FACT_N } from "@/lib/wbDelivery.js";
-import RegionMap, { BUCKET_COLORS, BUCKET_LABELS, NO_DATA, colorOf, fmtH, fmtD } from "./RegionMap.jsx";
+import RegionMap, { BUCKET_COLORS, BUCKET_LABELS, NO_DATA, STATUS_TEXT, colorOf, fmtH, fmtD } from "./RegionMap.jsx";
 
 const card = { background: C.surface, border: `1px solid ${C.line}`, borderRadius: 12, padding: 16 };
 const sel = { background: C.surfaceAlt, color: C.ink, border: `1px solid ${C.line}`, borderRadius: 8, padding: "6px 10px", fontSize: 13 };
@@ -145,9 +145,9 @@ export default function WbDeliveryPage({ cabinetId }) {
               <div>
                 <div style={{ fontSize: 12, color: C.muted }}>Обещание WB покупателю</div>
                 <div style={{ fontSize: 22, fontWeight: 700, color: colorOf(sp.bucket) }}>
-                  {sp.status === "ok" ? `${fmtH(sp.hours)} ${fmtD(sp.hours)}` : sp.status === "no_dest" ? "нет кода точки" : "нет данных"}
+                  {sp.status === "ok" ? `${fmtH(sp.hours)} ${fmtD(sp.hours)}` : STATUS_TEXT[sp.status]}
                 </div>
-                <div style={{ fontSize: 12, color: C.muted }}>медиана по {sp.n} размерам в наличии{sp.outOfStock ? `, нет в наличии: ${sp.outOfStock}` : ""}</div>
+                <div style={{ fontSize: 12, color: C.muted }}>медиана по товарам ({sp.n} размеров в наличии){sp.outOfStock ? `, нет в наличии: ${sp.outOfStock}` : ""}</div>
               </div>
               <div>
                 <div style={{ fontSize: 12, color: C.muted }}>Факт: заказ → выкуп (включает ожидание на ПВЗ), {sp.fo.replace(" федеральный округ", " ФО")}, FBO, 30 дн</div>

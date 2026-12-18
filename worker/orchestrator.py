@@ -715,7 +715,10 @@ def _run_one(shop, cabinet, collectors, verbose, date_from, date_to):
             # успехом это не назовёшь — работа не выполнена, а «заблокирована».
             failed = [f for f in failed if f not in auth_failed_collectors]
             blocked = list(auth_failed_collectors) + blocked
-        elif ok:
+        elif ok and any(c not in SITE_COLLECTORS for c in ok):
+            # Сборщики витрины (SITE_COLLECTORS) ключом WB не пользуются — их успех не
+            # доказывает, что ключ жив, и не должен снимать паузу/счётчик отказов (финальное
+            # ревью карты доставки 18.12.2026).
             shop_auth.mark_ok(shop_id)
 
     # Журнал: сборщики выше уже записаны как failed/skipped (в момент записи

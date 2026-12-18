@@ -78,6 +78,18 @@ def test_parse_missing_fields_raises():
             pass
 
 
+def test_parse_wh_renamed_raises():
+    # WB переименовал wh: у размера есть срок/остатки, но нет wh — не «нет в наличии», а смена формы
+    resp = copy.deepcopy(FULL)
+    sz = resp["products"][0]["sizes"][0]
+    sz["warehouse"] = sz.pop("wh")
+    try:
+        parse_card(resp, {NM_FULL})
+        raise AssertionError("ждали WbShapeError на пропавший wh")
+    except WbShapeError as e:
+        assert "wh" in str(e), e
+
+
 def test_missing_nms():
     assert missing_nms(FULL, {NM_FULL, 1}) == {1}
     assert missing_nms(BATCH, {NM_FULL, NM_PARTIAL}) == set()

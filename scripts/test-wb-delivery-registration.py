@@ -49,6 +49,9 @@ run_one = fn_src("_run_one")
 check("_run_one: проверка WB_TOKEN пропускается для одних SITE_COLLECTORS",
       re.search(r"needs_wb_token\s*=\s*any\(c not in SITE_COLLECTORS", run_one) is not None
       and 'mp == "wb" and needs_wb_token and not env.get("WB_TOKEN")' in run_one, "")
+check("_run_one: mark_ok ключа не от одних SITE_COLLECTORS (сборщик витрины ключ не проверяет)",
+      re.search(r"elif ok and any\(c not in SITE_COLLECTORS for c in ok\):(\s*\n\s*#[^\n]*)*\s*\n\s*shop_auth\.mark_ok", run_one) is not None
+      and re.search(r"elif ok:\s*\n\s*shop_auth\.mark_ok", run_one) is None, "")
 main_src = fn_src("main")
 check("--run-kind: wbdelivery в подсказке", "wbdelivery" in main_src)
 
