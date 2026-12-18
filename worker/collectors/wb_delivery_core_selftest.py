@@ -157,6 +157,55 @@ def test_run_batches():
     assert rc == 0 and [len(n) for _, n in fake.calls] == [16, 16, 7]
 
 
+# ── WbSiteClient: сбой загрузки страницы (таймаут goto) не роняет прогон ──────────────────
+from wb_site_client import WbSiteClient  # noqa: E402
+
+
+class FakeResp:
+    def __init__(self, url, status, body):
+        self.url, self.status, self._body = url, status, body
+
+    def json(self):
+        return self._body
+
+
+class FakePage:
+    """goto по сценарию: 'timeout' — бросает как Playwright, 200/498 — отдаёт ответ карточки."""
+    def __init__(self, client, script):
+        self.client, self.script, self.gotos = client, list(script), 0
+
+    def goto(self, url, **kw):
+        self.gotos += 1
+        step = self.script.pop(0)
+        if step == "timeout":
+            raise RuntimeError('Timeout 60000ms exceeded. navigating to "' + url + '"')
+        dest, nms = self.client._sub
+        self.client._on_response(FakeResp(f"https://x/__internal/u-card/cards/v4/detail?dest={dest}&nm={nms}", step, FULL))
+
+    def wait_for_timeout(self, ms):
+        pass
+
+
+def _client(script):
+    c = WbSiteClient(NM_FULL, pause_s=0, timeout_s=0.05)
+    c.page = FakePage(c, script)
+    return c
+
+
+def test_client_goto_timeout_retried():
+    c = _client(["timeout", 200])
+    assert c.fetch_cards(1, [NM_FULL]) is FULL and c.page.gotos == 2
+
+
+def test_client_goto_timeout_twice_is_blocked():
+    c = _client(["timeout", "timeout"])
+    try:
+        c.fetch_cards(1, [NM_FULL])
+        raise AssertionError("ждали WbSiteBlocked")
+    except WbSiteBlocked as e:
+        assert "Timeout" in str(e), e
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

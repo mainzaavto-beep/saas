@@ -87,6 +87,10 @@ FBSSTATUS_COLLECTORS="wb_fbs_status,wb_fbs_writeoff"
 # (один процесс на профиль; ozon-panel синкается в 07:00 — таймер saas-cabinet
 # идёт в 06:00 и 20:00). Окно 3 дня по вчера — лаг кабинета до суток.
 CABINET_COLLECTORS="ozon_cabinet_search,ozon_cabinet_traffic,ozon_cabinet_prices"
+# 2026-12-18: карта доставки WB — обещанный витриной срок по 12 точкам (Playwright,
+# временный контекст, НЕ профиль Ozon). Тот же venv/Xvfb/flock, что у кабинета Ozon
+# (один Xvfb; таймеры 04:30 и 06:00/20:00 не пересекаются). Окно — сегодня.
+WBDELIVERY_COLLECTORS="wb_delivery_probe"
 
 case "$MODE" in
   main)       COLLECTORS="$MAIN_COLLECTORS";       DAYS_FROM="${DAYS_FROM:-2}" ;;
@@ -99,7 +103,11 @@ case "$MODE" in
               PY=/opt/agents/saas/worker/.venv-cabinet/bin/python
               export DISPLAY=:99; unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
               LOCK="flock -w 600 -E 75 /run/lock/saas-cabinet.lock" ;;
-  *) echo "Неизвестный режим: $MODE (ожидаются main|stocks|metrics30m|references|skuad|fbsstatus|cabinet)" >&2; exit 1 ;;
+  wbdelivery) COLLECTORS="$WBDELIVERY_COLLECTORS"; DAYS_FROM="${DAYS_FROM:-0}"
+              PY=/opt/agents/saas/worker/.venv-cabinet/bin/python
+              export DISPLAY=:99; unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
+              LOCK="flock -w 600 -E 75 /run/lock/saas-cabinet.lock" ;;
+  *) echo "Неизвестный режим: $MODE (ожидаются main|stocks|metrics30m|references|skuad|fbsstatus|cabinet|wbdelivery)" >&2; exit 1 ;;
 esac
 
 # Диапазон дат: FROM = сегодня − DAYS_FROM, TO = сегодня − DAYS_TO.

@@ -1,0 +1,26 @@
+[Unit]
+Description=SAAS WB Delivery — карта доставки WB: обещанный витриной срок по 12 точкам (04:30)
+After=network.target postgresql.service
+Requires=postgresql.service
+OnFailure=saas-failure@%n.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+# Playwright, временный контекст Chromium (НЕ профиль владельца Ozon), только чтение публичной
+# витрины WB. Xvfb :99, снятие прокси и общий flock с saas-cabinet — в run_saas_collect.sh (режим
+# wbdelivery). Прогон кабинета #1 (16 товаров × 12 точек) ≈ 40 с; таймаут сборщика 45 мин
+# (спека: ≤ 45 мин), TimeoutStartSec=60min — с ожиданием flock до 10 мин.
+Environment=SAAS_COLLECTOR_TIMEOUT_SEC=2700
+Environment=TZ=Europe/Moscow
+# 75 = flock -E 75 не дождался замка (идёт тик кабинета Ozon) — не сбой, завтрашний тик снимет.
+SuccessExitStatus=75
+ExecStart=/opt/agents/saas/worker/run_saas_collect.sh wbdelivery
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=saas-wb-delivery
+TimeoutStartSec=60min
+
+[Install]
+WantedBy=multi-user.target

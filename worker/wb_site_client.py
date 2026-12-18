@@ -18,6 +18,7 @@ BATCH = 16          # пакет nm=a;b;c — проверено на 16 (script
 PAUSE_S = 3.0
 TIMEOUT_S = 60
 WARMUP_ATTEMPTS = 3
+FETCH_ATTEMPTS = 2  # загрузка страницы точки: повтор один раз (таймаут goto 18.12 на живом прогоне)
 
 
 class WbSiteBlocked(Exception):
@@ -79,42 +80,52 @@ class WbSiteClient:
 
     def _load(self, match):
         """Загрузить страницу seed и дождаться ответа карточки, для которого match(url) истинно.
-        Возвращает (status, response|None) — последний подходящий; 200 имеет приоритет."""
+        Возвращает (status, response|None, error) — последний подходящий; 200 имеет приоритет.
+        Ошибка навигации (таймаут goto) не бросается: ответ карточки мог уже прийти, иначе
+        status None и текст ошибки — решает вызывающий."""
         wait = self.pause_s - (time.monotonic() - self._last_load)
         if wait > 0:
             time.sleep(wait)
         self._responses = []
         self._last_load = time.monotonic()
-        self.page.goto(_product_url(self.seed), wait_until="domcontentloaded", timeout=self.timeout_s * 1000)
+        error = None
+        try:
+            self.page.goto(_product_url(self.seed), wait_until="domcontentloaded", timeout=self.timeout_s * 1000)
+        except Exception as e:  # noqa: BLE001 — playwright Error/TimeoutError: решает вызывающий
+            error = str(e).splitlines()[0][:200]
+            print(f"загрузка страницы {self.seed}: {error}", flush=True)
         deadline = time.monotonic() + self.timeout_s
         seen = None
         while time.monotonic() < deadline:
             for status, resp in self._responses:
                 if match(resp.url):
                     if status == 200:
-                        return 200, resp
+                        return 200, resp, None
                     seen = (status, resp)
             self.page.wait_for_timeout(500)
-        return (seen[0], seen[1]) if seen else (None, None)
+        return (seen[0], seen[1], error) if seen else (None, None, error)
 
     def _warmup(self):
         """Антибот: первый ответ карточки 498 → страница получает токен → 200."""
         last = None
         for _ in range(WARMUP_ATTEMPTS):
-            status, _resp = self._load(lambda u: bool(self._seed_re.search(u)))
+            status, _resp, err = self._load(lambda u: bool(self._seed_re.search(u)))
             if status == 200:
                 return
-            last = status
+            last = err or status
         raise WbSiteBlocked(f"прогрев: карточка {self.seed} не отдана (последний статус {last})")
 
     # ── API ──
     def fetch_cards(self, dest, nm_ids):
         nms = ";".join(str(int(n)) for n in nm_ids)
         self._sub = (int(dest), nms)
+        last = None
         try:
-            status, resp = self._load(lambda u: f"dest={int(dest)}" in u and f"nm={nms}" in unquote(u))
+            for _ in range(FETCH_ATTEMPTS):
+                status, resp, err = self._load(lambda u: f"dest={int(dest)}" in u and f"nm={nms}" in unquote(u))
+                if status == 200:
+                    return resp.json()
+                last = err or f"статус {status}"
         finally:
             self._sub = None
-        if status != 200:
-            raise WbSiteBlocked(f"dest={dest}: статус {status}")
-        return resp.json()
+        raise WbSiteBlocked(f"dest={dest}: {last}")

@@ -84,7 +84,7 @@ GUARD_DEPS = {"wb_order_costs": "wb_finance", "ozon_order_costs": "ozon_accruals
 # отфильтровываются в _run_one принудительно, даже если их впишут в env.
 PAUSE_EXEMPT_COLLECTORS = {
     c.strip() for c in os.environ.get(
-        "SAAS_PAUSE_EXEMPT", "ozon_efficiency,ozon_cabinet_search,ozon_cabinet_traffic,ozon_cabinet_prices").split(",") if c.strip()
+        "SAAS_PAUSE_EXEMPT", "ozon_efficiency,ozon_cabinet_search,ozon_cabinet_traffic,ozon_cabinet_prices,wb_delivery_probe").split(",") if c.strip()
 }
 
 # ── Контракт exit-кодов сборщиков ────────────────────────────────────
@@ -195,6 +195,9 @@ WB_COLLECTORS = [
     "wb_metrics_30m",  # 30-минутные снимки воронки WB (таймер saas-metrics30m). ⚠️ Выпал из
                        # списка при появлении фильтра по площадке (bae57f4, 14.07.2026) —
                        # два месяца тик молча ничего не собирал. Регресс: orchestrator_selftest.py.
+    "wb_delivery_probe",  # карта доставки WB: срок с витрины по 12 точкам (Playwright, .venv-cabinet,
+                          # таймер saas-wb-delivery 04:30, режим wbdelivery). Ключ WB НЕ нужен —
+                          # см. SITE_COLLECTORS ниже; в MAIN_COLLECTORS и онбординг не входит.
 ]
 OZON_COLLECTORS = [
     "ozon_catalog",
@@ -230,6 +233,10 @@ OZON_COLLECTORS = [
 # (worker/cabinet_client.py). Запускаются только у магазинов с cabinet_profile_dir;
 # отказ сессии — exit 5 → cabinet_state.expired (не auth_state ключей).
 CABINET_COLLECTORS = ["ozon_cabinet_search", "ozon_cabinet_traffic", "ozon_cabinet_prices"]
+# Сборщики публичной витрины WB (браузер, .venv-cabinet, без API-ключа): как и кабинетные, НЕ
+# идут в --all/онбординг (_collectors_for_marketplaces) и не требуют WB_TOKEN (_run_one).
+# Запускаются только режимом wbdelivery run_saas_collect.sh и ручными прогонами.
+SITE_COLLECTORS = ["wb_delivery_probe"]
 
 # Снимочные сборщики, у которых partial (exit 3) — не сбой прогона, а пропущенный
 # слот: следующий тик через 30 мин снимает тот же нарастающий итог дня заново.
@@ -255,7 +262,7 @@ def _collectors_for_marketplaces(mps):
     явным `--collectors` режима cabinet (run_saas_collect.sh) и ручными прогонами."""
     out = []
     if "wb" in mps:
-        out += WB_COLLECTORS
+        out += [c for c in WB_COLLECTORS if c not in SITE_COLLECTORS]
     if "ozon" in mps:
         out += [c for c in OZON_COLLECTORS if c not in CABINET_COLLECTORS]
     return out
@@ -537,7 +544,9 @@ def _run_one(shop, cabinet, collectors, verbose, date_from, date_to):
         shop_collectors = exempt
 
     # Проверка: есть ли нужный токен для этого shop? Иначе сборщик упадёт с RuntimeError.
-    if mp == "wb" and not env.get("WB_TOKEN"):
+    # Сборщики витрины WB (SITE_COLLECTORS) ходят на публичный сайт — ключ WB им не нужен.
+    needs_wb_token = any(c not in SITE_COLLECTORS for c in shop_collectors)
+    if mp == "wb" and needs_wb_token and not env.get("WB_TOKEN"):
         print(f"    shop #{shop_id} {mp}: нет WB_TOKEN — пропуск", flush=True)
         _record_run(cid, "wb:credentials", "no_token", error=f"shop #{shop_id}: нет WB_TOKEN")
         if shop_id and not paused:
@@ -855,7 +864,7 @@ def main():
     ap.add_argument("--date-to", dest="date_to", help="Backfill по дату (YYYY-MM-DD, по умолч. вчера)")
     ap.add_argument("--run-kind", dest="run_kind", default="manual",
                     help="Метка прогона для jobs.collector_runs "
-                         "(main|stocks|metrics30m|references|backfill|systemd|manual)")
+                         "(main|stocks|metrics30m|references|backfill|systemd|manual|skuad|fbsstatus|cabinet|wbdelivery)")
     args = ap.parse_args()
 
     global RUN_KIND

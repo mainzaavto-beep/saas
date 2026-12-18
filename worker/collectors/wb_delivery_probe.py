@@ -85,6 +85,7 @@ def main():
         print(f"WB поменял форму ответа витрины: {e}", file=sys.stderr)
         return 1
     print(f"записано строк: {total['rows']}, за {time.monotonic() - t0:.0f} с, exit {rc}")
+    print(f"##OBS rows={total['rows']} from={day} to={day}")
     return rc
 
 
