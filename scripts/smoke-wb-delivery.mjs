@@ -9,7 +9,7 @@ for (const line of readFileSync(new URL('../.env.local', import.meta.url), 'utf8
   if (m && !process.env[m[1]]) process.env[m[1]] = m[2];
 }
 const { query, withTenant, tenantQuery } = await import('../lib/db.js');
-const { STALE_HOURS } = await import('../lib/wbDelivery.js');
+const { STALE_HOURS, defaultCompareDates } = await import('../lib/wbDelivery.js');
 const CAB = Number(process.argv[2] || 1);
 const BASE = process.argv[3] || 'http://127.0.0.1:3200';
 
@@ -72,6 +72,25 @@ if (nm) {
 }
 const bd = (await get('wb-delivery?date=2001-01-01')).data;
 check('битая/чужая дата → последний снимок', bd.snapshot?.date === d.snapshot.date, bd.snapshot);
+
+// «Было → стало»: даты по умолчанию, итог по всем городам, поставки = прямой SQL, битые даты.
+const def = defaultCompareDates(d.snapshot.dates);
+check('compare по умолчанию: стало = последний снимок, было — по правилу 7 дней',
+  d.compare?.to === d.snapshot.dates[0] && d.compare?.from === def.from, { compare: [d.compare?.from, d.compare?.to], def });
+const withDest = d.points.filter((p) => p.status !== 'no_dest').length;
+const sm = d.compare?.summary || {};
+check('compare: итог покрывает все города с кодом точки', !def.from || sm.faster + sm.slower + sm.same + sm.noData === withDest, sm);
+const supDirect = await withTenant(CAB, () => tenantQuery(
+  `SELECT count(DISTINCT income_id)::int AS n FROM tenant.wb_incomes WHERE cabinet_id = $1 AND date >= current_date - 60`, [CAB]));
+check('supplies = поставки WB за 60 дней', d.supplies?.length === supDirect[0].n, `${d.supplies?.length} vs ${supDirect[0].n}`);
+check('supplies: новые сверху', (d.supplies || []).every((s, i, a) => !i || a[i - 1].date >= s.date));
+check('historyPeriod до даты снимка', d.historyPeriod?.to === d.snapshot.date, d.historyPeriod);
+const bc = (await get('wb-delivery?from=2001-01-01&to=xx')).data.compare;
+check('битые from/to → по умолчанию', bc?.from === def.from && bc?.to === def.to, bc && [bc.from, bc.to]);
+if (def.from) {
+  const sw = (await get(`wb-delivery?from=${def.to}&to=${def.from}`)).data.compare;
+  check('from > to → переставлены', sw?.from === def.from && sw?.to === def.to, sw && [sw.from, sw.to]);
+}
 
 const med = Object.fromEntries((d.points || []).map((p) => [p.code, p.hours]));
 console.log(`справочно: медиана msk ${med.msk} ч, vvo ${med.vvo} ч${med.msk < med.vvo ? '' : '  ⚠ msk не быстрее vvo'}`);

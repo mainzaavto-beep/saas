@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { C, soft } from "@/lib/palette.js";
 import { useSort } from "@/lib/useSort.js";
 import { subjectFill, factCompare, worstItems, pointSummary, bucketOf, MIN_FACT_N } from "@/lib/wbDelivery.js";
+import CompareBlock, { ddmm, supplyQty } from "./CompareBlock.jsx";
 import RegionMap, { BUCKET_COLORS, BUCKET_LABELS, NO_DATA, STATUS_TEXT, colorOf, fmtH, fmtD } from "./RegionMap.jsx";
 
 const card = { background: C.surface, border: `1px solid ${C.line}`, borderRadius: 12, padding: 16 };
@@ -16,22 +17,39 @@ const fmtDt = (iso) => (iso ? new Date(iso).toLocaleString("ru-RU", { timeZone: 
 const itemLabel = (i, nm) => (!i ? String(nm) : i.article && i.article !== i.name ? `${i.article} · ${i.name}` : i.name);
 const whLabel = (r) => (r.wh_id == null ? "—" : `склад №${r.wh_id} · ${r.dist_km ?? "?"} км`);
 
-function Spark({ series }) {
-  if (!series?.length) return <div style={{ fontSize: 12, color: C.muted }}>истории пока нет</div>;
-  const W = 240, H = 48, hs = series.map((s) => s.hours);
+// Срок за 30 дней по оси дат historyPeriod; пунктир — поставки WB (подсказка «Поставка №, СЦ, шт»).
+const dayOf = (iso) => Date.parse(`${iso}T00:00:00Z`) / 864e5;
+function Spark({ series, period, marks }) {
+  const W = 240, H = 48;
+  const lo0 = period ? dayOf(period.from) : 0, span0 = period ? dayOf(period.to) - lo0 || 1 : 1;
+  const xOf = (iso) => ((dayOf(iso) - lo0) / span0) * W;
+  const inMarks = (marks || []).filter((m) => period && m.date >= period.from && m.date <= period.to);
+  const hs = (series || []).map((s) => s.hours);
   const lo = Math.min(...hs), hi = Math.max(...hs), span = hi - lo || 1;
-  const pts = series.map((s, i) => [series.length === 1 ? W / 2 : (i * W) / (series.length - 1), H - 4 - ((s.hours - lo) / span) * (H - 8)]);
+  const pts = (series || []).map((s) => [xOf(s.date), H - 4 - ((s.hours - lo) / span) * (H - 8)]);
   return (
-    <svg width={W} height={H} style={{ display: "block" }} aria-label="Обещанный срок за 30 дней">
-      <polyline points={pts.map((p) => p.join(",")).join(" ")} fill="none" stroke={C.accent} strokeWidth="2" />
-      {pts.map(([x, y], i) => <circle key={i} cx={x} cy={y} r="2" fill={C.accent}><title>{`${series[i].date}: ${fmtH(series[i].hours)}`}</title></circle>)}
-    </svg>
+    <div>
+      <svg width={W} height={H} style={{ display: "block", overflow: "visible" }} aria-label="Обещанный срок за 30 дней">
+        {inMarks.map((m) => (
+          <g key={m.key}>
+            <line x1={xOf(m.date)} x2={xOf(m.date)} y1={0} y2={H} stroke={C.warn} strokeWidth="1.5" strokeDasharray="3 3" />
+            <rect x={xOf(m.date) - 4} y={0} width={8} height={H} fill="transparent"><title>{m.title}</title></rect>
+          </g>
+        ))}
+        {pts.length > 1 ? <polyline points={pts.map((p) => p.join(",")).join(" ")} fill="none" stroke={C.accent} strokeWidth="2" /> : null}
+        {pts.map(([x, y], i) => <circle key={i} cx={x} cy={y} r="2.5" fill={C.accent}><title>{`${series[i].date}: ${fmtH(series[i].hours)}`}</title></circle>)}
+      </svg>
+      {period ? <div style={{ width: W, display: "flex", justifyContent: "space-between", fontSize: 10, color: C.muted }}><span>{ddmm(period.from)}</span><span>{ddmm(period.to)}</span></div> : null}
+      {!series?.length ? <div style={{ fontSize: 12, color: C.muted }}>истории пока нет</div> : null}
+      {inMarks.length ? <div style={{ fontSize: 11, color: C.muted }}><span style={{ color: C.warn }}>┆</span> поставки WB — наведите для деталей</div> : null}
+    </div>
   );
 }
 
 export default function WbDeliveryPage({ cabinetId }) {
   const [nm, setNm] = useState("");
   const [size, setSize] = useState("");
+  const [cmpDates, setCmpDates] = useState({ from: "", to: "" });
   const [data, setData] = useState(null);
   const [err, setErr] = useState(null);
   const [subjects, setSubjects] = useState(null);
@@ -44,6 +62,7 @@ export default function WbDeliveryPage({ cabinetId }) {
     const qp = new URLSearchParams(window.location.search);
     setNm(qp.get("nm") || "");
     setSize(qp.get("size") || "");
+    setCmpDates({ from: qp.get("from") || "", to: qp.get("to") || "" });
     fetch("/geo/ru-subjects.json").then((r) => (r.ok ? r.json() : null)).then((j) => setSubjects(j?.subjects || null))
       .catch((e) => console.warn("контуры субъектов не загружены:", e));
   }, []);
@@ -53,6 +72,8 @@ export default function WbDeliveryPage({ cabinetId }) {
     const qp = new URLSearchParams();
     if (nm) qp.set("nm", nm);
     if (nm && size) qp.set("size", size);
+    if (cmpDates.from) qp.set("from", cmpDates.from);
+    if (cmpDates.to) qp.set("to", cmpDates.to);
     window.history.replaceState(null, "", `${window.location.pathname}${qp.toString() ? `?${qp}` : ""}`);
     setErr(null);
     fetch(`/api/cabinets/${cabinetId}/wb-delivery?${qp}`)
@@ -60,13 +81,16 @@ export default function WbDeliveryPage({ cabinetId }) {
       .then((j) => alive && setData(j))
       .catch((e) => { console.error("wb-delivery:", e); if (alive) setErr(String(e.message || e)); });
     return () => { alive = false; };
-  }, [cabinetId, nm, size]);
+  }, [cabinetId, nm, size, cmpDates]);
 
   const points = data?.points || [];
   const filter = useMemo(() => ({ nmId: nm || null, size: nm && size ? size : null }), [nm, size]);
   const rows = useMemo(() => (data?.rows || []).filter((r) => (!filter.nmId || r.nm_id === Number(filter.nmId)) && (!filter.size || r.size_name === filter.size)), [data, filter]);
   const fill = useMemo(() => (subjects ? subjectFill(subjects, points) : null), [subjects, points]);
   const itemsBy = useMemo(() => new Map((data?.items || []).map((i) => [i.nmId, i])), [data]);
+  const supplyMarks = useMemo(() => (data?.supplies || [])
+    .filter((s) => !nm || s.nmIds.includes(Number(nm)))
+    .map((s) => ({ key: s.incomeId, date: s.date, title: `Поставка №${s.incomeId}, ${s.warehouse || "склад ?"}, ${ddmm(s.date)}, ${supplyQty(s)}` })), [data, nm]);
   const factBy = useMemo(() => new Map((data?.fact || []).map((f) => [f.fo, f])), [data]);
 
   const tableRows = useMemo(() => {
@@ -159,7 +183,7 @@ export default function WbDeliveryPage({ cabinetId }) {
               </div>
               <div>
                 <div style={{ fontSize: 12, color: C.muted, marginBottom: 2 }}>Обещание за 30 дней</div>
-                <Spark series={data.history?.[sp.code]} />
+                <Spark series={data.history?.[sp.code]} period={data.historyPeriod} marks={supplyMarks} />
               </div>
               <div>
                 <div style={{ fontSize: 12, color: C.muted, marginBottom: 4 }}>Дольше всего везут</div>
@@ -174,6 +198,9 @@ export default function WbDeliveryPage({ cabinetId }) {
           ) : <div style={{ fontSize: 13, color: C.muted }}>Выберите город или регион на карте</div>}
         </div>
       </div>
+
+      <CompareBlock data={data} nm={nm} onDates={(from, to) => setCmpDates({ from: from || "", to: to || "" })}
+        itemName={(n) => itemLabel(itemsBy.get(n), n)} />
 
       <div style={{ ...card, marginTop: 16, overflowX: "auto" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 8 }}>
