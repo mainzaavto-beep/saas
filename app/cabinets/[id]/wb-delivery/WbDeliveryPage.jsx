@@ -89,7 +89,7 @@ export default function WbDeliveryPage({ cabinetId }) {
   const fill = useMemo(() => (subjects ? subjectFill(subjects, points) : null), [subjects, points]);
   const itemsBy = useMemo(() => new Map((data?.items || []).map((i) => [i.nmId, i])), [data]);
   const supplyMarks = useMemo(() => (data?.supplies || [])
-    .filter((s) => !nm || s.nmIds.includes(Number(nm)))
+    .filter((s) => !s.stalled && (!nm || s.nmIds.includes(Number(nm))))
     .map((s) => ({ key: s.incomeId, date: s.date, title: `Поставка №${s.incomeId}, ${s.warehouse || "склад ?"}, ${ddmm(s.date)}, ${supplyQty(s)}` })), [data, nm]);
   const factBy = useMemo(() => new Map((data?.fact || []).map((f) => [f.fo, f])), [data]);
 

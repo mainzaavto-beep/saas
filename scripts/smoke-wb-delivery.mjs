@@ -83,6 +83,7 @@ check('compare: итог покрывает все города с кодом т
 const supDirect = await withTenant(CAB, () => tenantQuery(
   `SELECT count(DISTINCT income_id)::int AS n FROM tenant.wb_incomes WHERE cabinet_id = $1 AND date >= current_date - 60`, [CAB]));
 check('supplies = поставки WB за 60 дней', d.supplies?.length === supDirect[0].n, `${d.supplies?.length} vs ${supDirect[0].n}`);
+check('supplies: «не состоялась» только у непринятых', (d.supplies || []).every((s) => !s.stalled || !s.dateClose));
 check('supplies: новые сверху', (d.supplies || []).every((s, i, a) => !i || a[i - 1].date >= s.date));
 check('historyPeriod до даты снимка', d.historyPeriod?.to === d.snapshot.date, d.historyPeriod);
 const bc = (await get('wb-delivery?from=2001-01-01&to=xx')).data.compare;

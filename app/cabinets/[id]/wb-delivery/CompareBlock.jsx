@@ -69,6 +69,7 @@ export default function CompareBlock({ data, nm, onDates, itemName }) {
           <button key={s.incomeId} onClick={() => pick(s, afterDays)}
             style={{ ...sel, fontSize: 12, padding: "4px 8px", cursor: "pointer", borderColor: active?.id === s.incomeId ? C.accent : C.line, color: active?.id === s.incomeId ? C.accent : C.ink }}>
             №{s.incomeId} · {s.warehouse || "склад ?"} · {ddmm(s.date)} · {supplyQty(s)}
+            {s.stalled ? <span style={{ color: C.warn }}> · не принята — возможно, не состоялась</span> : null}
           </button>
         )) : <span style={{ color: C.muted }}>нет</span>}
       </div>
@@ -107,7 +108,7 @@ export default function CompareBlock({ data, nm, onDates, itemName }) {
                 const moved = c.items.filter((i) => i.newWh).length;
                 return [
                   <tr key={c.code} onClick={() => toggle(c.code)} style={{ cursor: "pointer", fontWeight: 600 }}>
-                    <td style={td}>{isOpen ? "▾" : "▸"} {c.city}</td>
+                    <td style={td}>{isOpen ? "▾" : "▸"} {c.city}{c.n ? <span style={{ color: C.muted, fontWeight: 400, fontSize: 12 }}> · по {c.n} тов.</span> : null}</td>
                     <td style={td}><Side s={c.before} /></td>
                     <td style={td}><Side s={c.after} /></td>
                     <td style={td}><Diff d={c.diff} /></td>
@@ -133,7 +134,7 @@ export default function CompareBlock({ data, nm, onDates, itemName }) {
       )}
       <div style={{ fontSize: 12, color: C.muted, marginTop: 8 }}>
         Поставка идёт в сортировочный центр; по региональным складам WB развозит сам — эффект может появиться через несколько дней.
-        Срок города — медиана по товарам, товара — медиана по размерам в наличии.
+        Срок города — медиана по товарам, которые были в наличии на обеих датах; товара — медиана по размерам в наличии.
       </div>
     </div>
   );
