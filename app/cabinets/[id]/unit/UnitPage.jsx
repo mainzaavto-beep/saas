@@ -9,7 +9,7 @@ import { C, soft } from "@/lib/palette.js";
 // Каждый товар = ДВЕ строки: ФАКТ (read-only из БД) + ПРИКИДКА (редактируемые
 // входы, прибыль пересчитывается через calcWB/calcOzon; «↧ в факт» → POST).
 import { Fragment, useEffect, useMemo, useState, useCallback, useRef } from "react";
-import { COLUMNS_WB, COLUMNS_OZON, calcWB, calcOzon } from "@/lib/unit";
+import { COLUMNS_WB, COLUMNS_OZON, calcWB, calcOzon, mergeWbInput } from "@/lib/unit";
 
 // Палитра SAAS (тёмно-синяя).
 
@@ -242,7 +242,7 @@ export default function UnitPage({ cabinetId }) {
       if (!prev) return prev;
       const items = prev.items.map((it) => {
         if (String(it.sku) !== String(sku) || it.platform !== platform) return it;
-        return platform === "wb" ? calcWB({ ...it, ...ov }) : calcOzon({ ...it, ...ov });
+        return platform === "wb" ? calcWB(mergeWbInput(it, ov)) : calcOzon({ ...it, ...ov });
       });
       return { ...prev, items };
     });
@@ -502,7 +502,7 @@ function ProductRow({ it, cols, platform, whatifFields, override, applying, buyo
   // При коротком замыкании пересчёта вообще нет — whatif===it, дрейфу неоткуда взяться.
   const whatif = useMemo(() => {
     if (!ov && buyoutOn && defectOn && !usnCustom) return it;
-    const input = { ...it, ...ov, usnRate: usnRateFrac };
+    const input = platform === "wb" ? { ...mergeWbInput(it, ov), usnRate: usnRateFrac } : { ...it, ...ov, usnRate: usnRateFrac };
     if (!buyoutOn) input.buyout = 1; // «с % выкупа» OFF — нейтральный вход, сохранённые прикидки не трогаем
     if (!defectOn) input.defectRate = 0; // «с браком» OFF — нейтральный вход
     return platform === "wb" ? calcWB(input) : calcOzon(input);

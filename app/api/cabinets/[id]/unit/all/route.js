@@ -254,7 +254,8 @@ async function computeWB(rates = {}, { includeInactive = false } = {}) {
     if (prices[nm]) {
       if (prices[nm].priceSeller != null) input.priceSeller = prices[nm].priceSeller;
       if (prices[nm].discount != null) input.discount = prices[nm].discount;
-      if (prices[nm].priceBuy != null) input.priceBuy = prices[nm].priceBuy;
+      // Ручная СПП (сохранена «↧ в факт») главнее цены сайта — иначе её не видно (22.12.2026).
+      if (prices[nm].priceBuy != null && manual[String(nm)]?.spp == null) input.priceBuy = prices[nm].priceBuy;
     }
     const r = await calcWB(input);
     r.platform = "wb";
@@ -306,7 +307,7 @@ async function computeWB(rates = {}, { includeInactive = false } = {}) {
       sku: String(nm), name,
       priceSeller: prices[nm].priceSeller,
       discount: prices[nm].discount,
-      priceBuy: prices[nm].priceBuy ?? null,
+      priceBuy: manual[String(nm)]?.spp != null ? null : prices[nm].priceBuy ?? null, // ручная СПП главнее цены сайта
       buyout: 0.9,
       ...(cabLog || {}), // логистика и выкуп — средние по кабинету за 30 дней (если есть)
       commissionRate: subject && subjAvg[subject] != null ? subjAvg[subject] : globalComm,
