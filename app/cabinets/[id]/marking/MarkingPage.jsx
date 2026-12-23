@@ -132,6 +132,7 @@ export default function MarkingPage({ cabinetId }) {
             onClick={() => setTab(k)}>{k === "codes" ? "Коды" : `Выдачи (${data.issues.length})`}</button>
         ))}
         <input style={{ ...inp, width: 200 }} placeholder="Поиск: модель, размер, GTIN" value={q} onChange={(e) => setQ(e.target.value)} />
+        {canEdit && <button style={btn} onClick={() => setModal({ kind: "wbAct" })} title="Акт приёмки товара WB (xlsx) → CSV кодов для УПД в ЛК Честного знака">Акт WB → CSV</button>}
         {canEdit && <button style={btn} onClick={() => setModal({ kind: "candidates" })}>Найти GTIN в карточках</button>}
         {canEdit && <button style={btnMain} onClick={() => setModal({ kind: "gtin" })}>+ GTIN</button>}
       </div>
@@ -203,6 +204,7 @@ export default function MarkingPage({ cabinetId }) {
         onDelete={async () => { if (confirm("Удалить GTIN? Получится, только если по нему нет кодов.") && await post("gtin_delete", { id: modal.gtin.id })) { setModal(null); load(); } }} />}
       {modal?.kind === "candidates" && <CandidatesModal api={api} data={data} busy={busy} onClose={() => { setModal(null); load(); }}
         onAdd={(v) => post("gtin_add", v)} />}
+      {modal?.kind === "wbAct" && <WbActModal api={api} onClose={() => setModal(null)} />}
       {modal?.kind === "upload" && <UploadModal api={api} m={modal} onClose={() => { setModal(null); load(); }} />}
       {modal?.kind === "issue" && <IssueModal cabinetId={cabinetId} data={data} m={modal} busy={busy} post={post}
         onClose={() => { setModal(null); load(); }} />}
@@ -479,6 +481,78 @@ function IssueCodesModal({ issue, isOwner, busy, post, onClose }) {
             ))}
           </div>
         </>
+      )}
+    </Modal>
+  );
+}
+
+// «Акт приёмки товара» WB (xlsx) → CSV кодов для УПД в ЛК ЧЗ. Роут marking/wb-act в БД ничего не пишет.
+function WbActModal({ api, onClose }) {
+  const [file, setFile] = useState(null);
+  const [res, setRes] = useState(null);
+  const [perGtin, setPerGtin] = useState(false);
+  const [sending, setSending] = useState(false);
+  async function send() {
+    setSending(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const r = await fetch(`${api}/wb-act`, { method: "POST", body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+      setRes(j);
+    } catch (e) {
+      console.error("marking wb-act", e);
+      alert(`Не получилось: ${e.message || e}`);
+    } finally { setSending(false); }
+  }
+  function download() {
+    const blob = new Blob([perGtin ? res.csvPerGtin : res.csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = res.fileName;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  return (
+    <Modal title="Акт приёмки WB → CSV для Честного знака" onClose={onClose} wide={!!res}>
+      {!res ? (
+        <div style={{ display: "grid", gap: 10 }}>
+          <div style={{ color: C.muted, fontSize: 12 }}>Загрузите «Акт приёмки товара» из ЛК WB (xlsx). Получите CSV с кодами в прежнем формате WB — для УПД в ЛК Честного знака. В базу ничего не пишется.</div>
+          <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+          <button style={btnMain} disabled={!file || sending} onClick={send}>{sending ? "Читаю акт…" : "Разобрать акт"}</button>
+        </div>
+      ) : (
+        <div style={{ display: "grid", gap: 10 }}>
+          <div style={{ fontSize: 14 }}>
+            Акт {res.actNo ? <b>№ {res.actNo}</b> : "без номера"}{res.actDate && <> от <b>{res.actDate}</b></>} · кодов: <b>{nf0.format(res.count)}</b>
+            {res.total != null && <span style={{ color: C.muted }}> (в «Итого» акта {nf0.format(res.total)})</span>}
+          </div>
+          {res.warnings.length > 0 && (
+            <div style={{ background: soft("warn", 15), border: `1px solid ${soft("warn", 50)}`, borderRadius: 8, padding: "8px 10px", fontSize: 13 }}>
+              {res.warnings.map((w, i) => <div key={i}>⚠ {w}</div>)}
+            </div>
+          )}
+          <div style={{ maxHeight: 340, overflow: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+              <thead><tr><th style={th}>Артикул продавца</th><th style={th}>Размер</th><th style={th}>GTIN</th><th style={{ ...th, textAlign: "right" }}>Шт</th></tr></thead>
+              <tbody>
+                {res.groups.map((g) => (
+                  <tr key={g.gtin}><td style={td}>{g.article || "—"}</td><td style={td}>{g.size || "—"}</td><td style={{ ...td, fontFamily: "monospace" }}>{g.gtin}</td><td style={num}>{nf0.format(g.count)}</td></tr>
+                ))}
+                <tr><td style={{ ...td, fontWeight: 600 }} colSpan={3}>Итого · GTIN: {res.groups.length}</td><td style={{ ...num, fontWeight: 600 }}>{nf0.format(res.count)}</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <label style={{ fontSize: 13, display: "flex", gap: 6, alignItems: "center" }}>
+            <input type="checkbox" checked={perGtin} onChange={(e) => setPerGtin(e.target.checked)} />
+            строка на каждый GTIN (если ЛК Честного знака не примет одну строку)
+          </label>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button style={btnMain} onClick={download}>Скачать CSV · {res.fileName}</button>
+            <button style={btn} onClick={() => { setRes(null); setFile(null); }}>Другой акт</button>
+          </div>
+        </div>
       )}
     </Modal>
   );
