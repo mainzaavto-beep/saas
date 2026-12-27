@@ -13,6 +13,7 @@ import {
 // BriefingCard пока не подключаем (бэкенд briefings на SQLite, отдельная задача).
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import DayForecast from "./DayForecast.jsx";
 import { defaultPeriod } from "@/lib/period.js";
 
 // Палитра SAAS (тёмно-синяя). Согласована с globals.css и SummaryPage.
@@ -176,6 +177,8 @@ export default function OverviewClient({ cabinetId }) {
       <div style={{ marginBottom: 16 }}>
         <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>Сводка бизнеса</h1>
       </div>
+
+      <DayForecast cabinetId={cabinetId} />
 
       {/* === Панель фильтров === */}
       <div style={{
