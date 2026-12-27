@@ -40,24 +40,33 @@ try {
   await cleanup();
   const before = await api('balance');
   check('GET отдаёт каталог массивом', before.status === 200 && Array.isArray(before.data.catalog), before);
-  const tr = before.data.inTransitBreakdown, pr = before.data.inProductionBreakdown, db = before.data.supplierDebtBreakdown;
-  check('«в пути» без старой таблицы purchases (только отправки заказов)', tr.items.every((i) => String(i.id).startsWith('s')), tr.items);
-  check('«в производстве»: Σ строк = итог', pr && Math.abs(pr.items.reduce((s, i) => s + i.value, 0) - pr.total) < 0.05, pr);
-  check('«долг поставщикам»: Σ строк = итог', db && Math.abs(db.items.reduce((s, i) => s + i.value, 0) - db.total) < 0.05, db);
-  // Долг = все неоплаченные строки календаря заказов (+ не внесённое в оплаты) — независимый SQL.
+  const pd = before.data.supplierPaidBreakdown;
+  check('старых статей в ответе нет', !('inTransitBreakdown' in before.data) && !('inProductionBreakdown' in before.data), Object.keys(before.data));
+  const db = before.data.supplierDebtBreakdown;
+  check('«долг поставщикам» (справочно): Σ строк = итог', db && Math.abs(db.items.reduce((s, i) => s + i.value, 0) - db.total) < 0.05, db);
   const plannedSql = await tq(`SELECT COALESCE(SUM(m.amount), 0)::float8 AS s FROM tenant.dds_movements m
       JOIN tenant.purchase_orders o ON o.id = split_part(m.source_ref, ':', 2)::bigint AND o.deleted_at IS NULL AND o.status <> 'draft'
      WHERE m.source_kind = 'purchase' AND m.source_ref LIKE 'order:%' AND m.status = 'planned'`);
   const notEntered = db.items.reduce((s, i) => s + i.notEntered, 0);
   check('долг = неоплаченное в календаре (+ не внесённое) — независимый SQL',
     Math.abs(db.total - notEntered - plannedSql[0].s) < 0.05, { api: db.total, notEntered, sql: plannedSql[0].s });
-  // Баланс денег по заказам: в пути + в производстве = оплачено + долг (с точностью до округления
-  // курса и логистики отправок, уже принятых на склад — их в «в пути» нет).
-  check('пассивы GET включают долг поставщикам', before.data.totals.liabilities >= db.total - 0.05, before.data.totals);
+  check('«оплачено поставщику»: Σ строк = итог', pd && Math.abs(pd.items.reduce((s, i) => s + i.value, 0) - pd.total) < 0.05, pd);
+  // Независимый SQL: оплаченное по живым заказам минус логистика принятых отправок — верхняя граница статьи
+  // (из неё ещё вычитается стоимость принятых штук).
+  const paidSql = await tq(`SELECT COALESCE(SUM(m.amount), 0)::float8 AS s FROM tenant.dds_movements m
+      JOIN tenant.purchase_orders o ON o.id = split_part(m.source_ref, ':', 2)::bigint AND o.deleted_at IS NULL AND o.status <> 'draft'
+      LEFT JOIN tenant.purchase_shipments sh ON split_part(m.source_ref, ':', 3) = 'ship' AND sh.id = split_part(m.source_ref, ':', 4)::bigint
+     WHERE m.source_kind = 'purchase' AND m.source_ref LIKE 'order:%' AND m.status = 'paid'
+       AND COALESCE(sh.status, '') <> 'accepted'`);
+  const anyAccepted = await tq(`SELECT count(*)::int n FROM tenant.purchase_shipments WHERE deleted_at IS NULL AND status = 'accepted'`);
+  check(anyAccepted[0].n ? 'оплачено поставщику ≤ оплаченного в календаре (есть принятые)' : 'оплачено поставщику = оплаченное в календаре (принятых нет) — независимый SQL',
+    anyAccepted[0].n ? pd.total <= paidSql[0].s + 0.05 : Math.abs(pd.total - paidSql[0].s) < 0.05, { api: pd.total, sql: paidSql[0].s });
+  check('пассивы GET без долга поставщикам (только ручные)', before.data.snapshot == null || Math.abs(before.data.totals.liabilities
+    - (Number(before.data.snapshot.payables) + Number(before.data.snapshot.loans) + Number(before.data.snapshot.other_liabilities))) < 0.05, before.data.totals);
   const acc = before.data.catalog.slice(0, 2).map((c, i) => ({ subject: c.subject, account_name: c.account_name, amount: 1000 * (i + 1) }));
   const body = {
     as_of_date: D, note: 'smoke',
-    fields: { cash_on_hand: 3000, other_assets: 500, loans: 700, stock_value: 0, mp_balance: 0, ff_stock: 0, stock_in_transit: 0, in_production: 0, supplier_debt: 0 },
+    fields: { cash_on_hand: 3000, other_assets: 500, loans: 700, stock_value: 0, mp_balance: 0, ff_stock: 0, stock_in_transit: 0, in_production: 0, supplier_debt: 0, supplier_paid: 250 },
     accounts: acc,
     receivables: [{ source: 'Тест', amount: 123, note: null, received: false }, { source: '  ', amount: 9 }],
   };
@@ -74,7 +83,7 @@ try {
     && g.data.receivables[0].source === 'Тест' && g.data.receivables[0].amount === 123, g.data.receivables);
   const h = await api(`balance?history=1&date_from=${D}&date_to=${D}`);
   const row = h.data.items?.[0];
-  check('история считает итоги', row && row.assets_total === 3500 && row.liabilities_total === 700 && row.net_worth === 2800, row);
+  check('история считает итоги', row && row.assets_total === 3750 && row.liabilities_total === 700 && row.net_worth === 3050, row);
   const hAll = await api('balance?history=1');
   check('история без заглушки 2099', !hAll.data.items.some((r) => r.as_of_date > '2090'), hAll.data.items.map((r) => r.as_of_date));
   const bad = await api('balance', { as_of_date: 'вчера', fields: {} });

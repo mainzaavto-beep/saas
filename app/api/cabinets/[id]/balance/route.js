@@ -15,16 +15,15 @@
 // DELETE ?id=N → soft-delete счёта из каталога (archived=1).
 //
 // Контракт фронта: плоские поля stockBreakdown/mpBalanceBreakdown/
-// ffStockBreakdown/inTransitBreakdown + catalog + available_dates + accounts.
+// ffStockBreakdown/supplierPaidBreakdown + catalog + available_dates + accounts.
 // (Фронт /fin-balance читает именно плоские поля, а не вложенный auto.)
 import { NextResponse } from "next/server";
 import { tenantQuery } from "@/lib/db.js";
 import { withCabinet } from "@/lib/withCabinet.js";
 import { stockBreakdown } from "@/lib/mpStockValue.js";
 import { ffStockBreakdown } from "@/lib/ffStockValue.js";
-import { purchasesInTransit } from "@/lib/purchasesInTransit.js";
 import { mpBalanceBreakdown } from "@/lib/mpBalance.js";
-import { ordersMoneyPosition } from "@/lib/purchaseOrdersData.js";
+import { ordersPaidToSupplier, ordersSupplierDebt } from "@/lib/purchaseOrdersData.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -53,11 +52,13 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     // Итоги считаются здесь: в таблице колонок assets_total/net_worth нет (график и таблица истории
     // до 21.11.2026 читали несуществующие поля и рисовали нули). Формула — как у GET ниже, но по
     // сохранённым значениям снапшота (авто-остатки на прошлую дату задним числом не пересчитываем).
+    // stock_in_transit / in_production / supplier_debt — статьи до 21.11.2026 (в новых снапшотах 0), в старых
+    // снапшотах остаются как история прежнего метода; с 21.11 вместо них supplier_paid.
     const rows = await tenantQuery(
       `SELECT as_of_date, cash_on_hand, note,
-         (cash_on_hand + mp_balance + stock_value + stock_in_transit + COALESCE(in_production, 0) + receivables + other_assets + ff_stock)::float8 AS assets_total,
+         (cash_on_hand + mp_balance + stock_value + stock_in_transit + COALESCE(in_production, 0) + COALESCE(supplier_paid, 0) + receivables + other_assets + ff_stock)::float8 AS assets_total,
          (COALESCE(supplier_debt, 0) + payables + loans + other_liabilities)::float8 AS liabilities_total,
-         (cash_on_hand + mp_balance + stock_value + stock_in_transit + COALESCE(in_production, 0) + receivables + other_assets + ff_stock
+         (cash_on_hand + mp_balance + stock_value + stock_in_transit + COALESCE(in_production, 0) + COALESCE(supplier_paid, 0) + receivables + other_assets + ff_stock
           - COALESCE(supplier_debt, 0) - payables - loans - other_liabilities)::float8 AS net_worth
        FROM tenant.balance_snapshot ${where} ORDER BY as_of_date DESC LIMIT 50`, params
     );
@@ -78,7 +79,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
 
   // Авто-остатки считаем на дату среза (сегодня в живом режиме), а не на дату
   // снапшота — иначе при старом снапшоте остатки были бы устаревшими.
-  // stockBreakdown / ffStockBreakdown / purchasesInTransit ходят через ОДИН клиент транзакции
+  // stockBreakdown / ffStockBreakdown / ordersPaidToSupplier ходят через ОДИН клиент транзакции
   // (withTenant) — только последовательно (AGENTS: «запросы последовательно»). mpBalanceBreakdown
   // берёт отдельное соединение пула (query), его запускаем заранее и ждём в конце.
   const mpBalP = mpBalanceBreakdown({ cabinetId: cabinet.cabinet_id }).catch((e) => {
@@ -87,8 +88,11 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   });
   const stk = await stockBreakdown(liveDate);
   const ff = await ffStockBreakdown(liveDate);
-  const transit = await purchasesInTransit();
-  const { production, debt } = await ordersMoneyPosition();
+  // «Оплачено поставщику» (21.11.2026) заменило «Товар в пути», «В производстве» и «Долг поставщикам»:
+  // в балансе только факт оплат по заказам закупки (решение владельца).
+  const paid = await ordersPaidToSupplier();
+  // «Долг поставщикам» — справочно: в итог пассивов и net worth не входит, в снапшот не пишется.
+  const debt = await ordersSupplierDebt();
   const mpBal = await mpBalP;
 
   // Каталог счетов (постоянный список названий, cross-snapshot).
@@ -111,7 +115,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
 
   if (!snap) {
     // Снапшота ещё нет — показываем авто-остатки без ручных полей.
-    const assets0 = round2(num(mpBal.total) + num(stk.total) + num(ff.total) + num(transit.total) + num(production.total));
+    const assets0 = round2(num(mpBal.total) + num(stk.total) + num(ff.total) + num(paid.total));
     return NextResponse.json({
       snapshot: null,
       accounts: [],
@@ -120,12 +124,11 @@ export const GET = withCabinet(async (req, { cabinet }) => {
       stockBreakdown: stk,
       mpBalanceBreakdown: mpBal,
       ffStockBreakdown: ff,
-      inTransitBreakdown: transit,
-      inProductionBreakdown: production,
+      supplierPaidBreakdown: paid,
       supplierDebtBreakdown: debt,
       receivables: [],
       as_of: liveDate,
-      totals: { assets: assets0, liabilities: round2(num(debt.total)), equity: round2(assets0 - num(debt.total)) },
+      totals: { assets: assets0, liabilities: 0, equity: assets0 },
       message: "Нет сохранённых снапшотов — показаны только авто-остатки. Введите кассу/кредиты (кнопка «Срез на дату»).",
     });
   }
@@ -140,15 +143,14 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   // Склейка: ручные поля из снапшота (касса/кредиты/прочее) + авто на дату среза.
   // Если авто-расчёт пуст (нет снимков на дату) — берём значение из снапшота.
   const stkVal = num(stk.total) || num(snap.stock_value);
-  const transitVal = num(transit.total) || num(snap.stock_in_transit);
   const ffVal = num(ff.total) || num(snap.ff_stock);
 
   const assets = round2(
     num(snap.cash_on_hand) + num(mpBal.total) + stkVal +
-    transitVal + num(production.total) + num(snap.receivables) + num(snap.other_assets) + ffVal
+    num(paid.total) + num(snap.receivables) + num(snap.other_assets) + ffVal
   );
   const liabilities = round2(
-    num(debt.total) + num(snap.payables) + num(snap.loans) + num(snap.other_liabilities)
+    num(snap.payables) + num(snap.loans) + num(snap.other_liabilities)
   );
   const equity = round2(assets - liabilities);
 
@@ -160,8 +162,7 @@ export const GET = withCabinet(async (req, { cabinet }) => {
     stockBreakdown: stk,
     mpBalanceBreakdown: mpBal,
     ffStockBreakdown: ff,
-    inTransitBreakdown: transit,
-    inProductionBreakdown: production,
+    supplierPaidBreakdown: paid,
     supplierDebtBreakdown: debt,
     // Дебиторка «Под вопросом» — список в снапшоте (миграция 088), в активы не входит.
     receivables: Array.isArray(snap.receivables_list) ? snap.receivables_list : [],
@@ -214,7 +215,7 @@ export const POST = withCabinet(async (req, { cabinet }) => {
     `SELECT id FROM tenant.balance_snapshot WHERE as_of_date = $1`, [as_of_date]
   );
   const colNames = ["cash_on_hand","mp_balance","stock_value","stock_in_transit","receivables",
-    "other_assets","payables","loans","owner_equity","retained_earnings","other_liabilities","ff_stock","in_production","supplier_debt"];
+    "other_assets","payables","loans","owner_equity","retained_earnings","other_liabilities","ff_stock","in_production","supplier_debt","supplier_paid"];
   const colVals = colNames.map((c) => Number(f[c]) || 0);
 
   if (existing.length > 0) {
