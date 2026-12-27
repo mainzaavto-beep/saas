@@ -5,6 +5,8 @@
 // GET — все члены кабинета; lastSupplier (сырое имя поставщика) вырезается из ответа для ЛЮБОЙ роли, несопоставленное
 // маскирует loadOrderPlanInput (loadPrivacy по роли). POST `place` — только владелец: партии плана по размерам ячейки
 // через общий шаг createPlanBatch (как production-plan `create`). Заказы, справочник, ДДС не трогает.
+// scenario=year (GET-параметр / поле POST) — вторая страница /order-plan-year: спрос «2027 год как 1-й квартал»
+// (yearScenarioDemand в lib/orderPlan.js); остальное — тот же расчёт.
 import { NextResponse } from "next/server";
 import { withCabinet } from "@/lib/withCabinet.js";
 import { todayMsk, addDays } from "@/lib/purchaseItems.js";
@@ -18,22 +20,26 @@ export const dynamic = "force-dynamic";
 const bad = (error, status = 400) => NextResponse.json({ error }, { status });
 const ddmmyyyy = (d) => `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}`;
 
-async function compute(params, today, role) {
-  const { models, unmatched } = await loadOrderPlanInput({ today, role });
+const scenarioOf = (v) => (v === "year" ? "year" : null);
+
+async function compute(params, today, role, scenario) {
+  const { models, unmatched } = await loadOrderPlanInput({ today, role, scenario });
   return buildOrderPlan({ models, params, today, unmatched });
 }
 
 export const GET = withCabinet(async (req, { cabinet }) => {
   const today = todayMsk();
-  const params = parseOrderPlanParams(new URL(req.url).searchParams, today);
-  const plan = await compute(params, today, cabinet.role);
+  const sp = new URL(req.url).searchParams;
+  const params = parseOrderPlanParams(sp, today);
+  const scenario = scenarioOf(sp.get("scenario"));
+  const plan = await compute(params, today, cabinet.role, scenario);
   // Поставщик последнего заказа нужен только кнопке владельца на сервере — в ответ не идёт никому.
   for (const r of plan.rows) delete r.lastSupplier;
-  return NextResponse.json({ ok: true, params, slots: plan.slots, rows: plan.rows, totals: plan.totals,
+  return NextResponse.json({ ok: true, params, scenario, slots: plan.slots, rows: plan.rows, totals: plan.totals,
     unmatched: plan.unmatched, today, role: cabinet.role });
 });
 
-// { action:'place', articleId, orderDt, rows:[{variant, qty}], cadence?, prodDays?, deliveryDays?, safetyDays?, firstOrder? }
+// { action:'place', scenario?, articleId, orderDt, rows:[{variant, qty}], cadence?, prodDays?, deliveryDays?, safetyDays?, firstOrder? }
 export const POST = withCabinet(async (req, { session, cabinet }) => {
   const b = await req.json().catch(() => ({}));
   if (b?.action !== "place") return bad("unknown action");
@@ -49,7 +55,7 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
 
   const today = todayMsk();
   const params = parseOrderPlanParams(b, today);
-  const plan = await compute(params, today, "owner");
+  const plan = await compute(params, today, "owner", scenarioOf(b.scenario));
   const articleId = Number(b.articleId);
   const row = plan.rows.find((r) => r.articleId === articleId);
   if (!row) return bad("модель не найдена в плане");

@@ -4,6 +4,7 @@
 // Спрос — план продаж, остаток — МП + свой склад + ФФ «пришло − ушло на МП», уже заказанное и партии плана — поступления.
 // Кнопка «В план» (только владелец) ставит партии по размерам ячейки в «Производственный план». Расчёт — lib/orderPlan.js,
 // данные — роут order-plan. Параметры — в URL и localStorage, сервер их не хранит.
+// scenario="year" — вторая страница /order-plan-year (27.11.2026): спрос «2027 год как 1-й квартал плана продаж».
 import { useCallback, useEffect, useRef, useState } from "react";
 import { C, soft } from "@/lib/palette.js";
 
@@ -45,7 +46,8 @@ const explainText = (c) => {
     `Заказать: ${nf0.format(c.qty)} шт`].join("\n");
 };
 
-export default function OrderPlanPage({ cabinetId }) {
+export default function OrderPlanPage({ cabinetId, scenario = null }) {
+  const year = scenario === "year";
   const [prefs, setPrefs] = useState(null); // null — ещё не прочитаны (localStorage только в браузере)
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
@@ -66,6 +68,7 @@ export default function OrderPlanPage({ cabinetId }) {
     try {
       const qs = new URLSearchParams();
       for (const k of KEYS) if (prefs[k]) qs.set(k, prefs[k]);
+      if (year) qs.set("scenario", "year");
       const r = await fetch(`/api/cabinets/${cabinetId}/order-plan?${qs}`, { cache: "no-store", signal: ac.signal });
       const j = await r.json();
       if (my !== seq.current) return;
@@ -76,7 +79,7 @@ export default function OrderPlanPage({ cabinetId }) {
       console.error("order-plan load", e);
       setErr(String(e.message || e));
     }
-  }, [cabinetId, prefs]);
+  }, [cabinetId, prefs, year]);
   // Поля параметров меняют prefs на каждое нажатие — запрос через 400 мс тишины (первый — сразу).
   const loadedOnce = useRef(false);
   useEffect(() => {
@@ -104,7 +107,7 @@ export default function OrderPlanPage({ cabinetId }) {
     try {
       const r = await fetch(`/api/cabinets/${cabinetId}/order-plan`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "place", articleId: row.articleId, orderDt: cell.orderDt,
+        body: JSON.stringify({ action: "place", ...(year ? { scenario: "year" } : {}), articleId: row.articleId, orderDt: cell.orderDt,
           rows: sizes.map((s) => ({ variant: s.variant, qty: s.qty })),
           cadence: p.cadence, prodDays: p.prodDays, deliveryDays: p.deliveryDays, safetyDays: p.safetyDays, firstOrder: p.firstOrder }),
       });
@@ -141,7 +144,10 @@ export default function OrderPlanPage({ cabinetId }) {
 
   return (
     <div style={{ fontFamily: FONT, color: C.ink, padding: "20px 28px" }}>
-      <h1 style={{ fontSize: 22, margin: "0 0 4px" }}>План заказов</h1>
+      <h1 style={{ fontSize: 22, margin: "0 0 4px" }}>{year ? "План заказов на 2027 год" : "План заказов"}</h1>
+      {year && warnBox("accent", <>Сценарий: <b>весь 2027 год продаём как в 1-м квартале плана продаж</b>. Январь–март — план как есть,
+        апрель–декабрь — каждый месяц равен мартовскому плану модели; реальный план после марта здесь не учитывается.
+        Декабрь 2026 — из плана продаж (от него зависит остаток к январю).</>, "scn")}
       <div style={{ color: C.muted, fontSize: 13, marginBottom: 14, maxWidth: 980 }}>
         Сколько заказывать в каждую дату, чтобы к приезду хватило на продажи до следующего приезда плюс запас. Спрос — «План продаж»
         по модели, остаток — на маркетплейсах, на своём складе и на ФФ; уже заказанное и партии производственного плана вычитаются.
