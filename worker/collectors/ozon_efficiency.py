@@ -21,6 +21,7 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 import db_pg
+from ozon_ad_rules import is_excluded, excluded_name_sql  # кампании за счёт Ozon (Ad-Fashion) — не расход
 
 TARGET_DRR = 0.09
 
@@ -135,7 +136,11 @@ def _collect_ads(since, to):
                     continue
                 d = (row[2] or "")[:10]
                 spend = _num(row[5])
-                spend_by_day[d] = spend_by_day.get(d, 0) + spend
+                # Кампании за счёт Ozon (worker/ozon_ad_rules.py) — в сырой слой кампаний пишутся,
+                # в ad_spend дня не входят (решение владельца 25.12.2026).
+                spend_by_day.setdefault(d, 0)
+                if not is_excluded(row[1]):
+                    spend_by_day[d] += spend
                 # Разбор по кампаниям требует всех 8 колонок — свой,
                 # более строгий порог, не влияющий на ad_spend выше.
                 if len(row) < 8:
@@ -182,7 +187,8 @@ def _upsert_ad_spend(since, to, fresh_spend_by_day):
     строке CSV), который специально не завязан на более строгий порог
     разбора по кампаниям (< 8 колонок, см. комментарий выше)."""
     rows = db_pg.query(
-        "SELECT date::text AS d, SUM(spend) AS spend FROM tenant.ozon_daily_campaign_ad "
+        "SELECT date::text AS d, SUM(CASE WHEN " + excluded_name_sql() + " THEN 0 ELSE spend END) AS spend "
+        "FROM tenant.ozon_daily_campaign_ad "
         "WHERE date >= %s AND date <= %s GROUP BY date",
         (since.strftime("%Y-%m-%d"), to.strftime("%Y-%m-%d")))
     spend_by_day = {r["d"]: float(r["spend"] or 0) for r in rows}

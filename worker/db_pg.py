@@ -14,6 +14,10 @@ db_pg.py — SaaS адаптер WB-сборщика: тот же API что б�
 Координация: боевой C:\\Agents\\data-presenter-agent\\collector_wb\\db.py НЕ трогается.
 Это отдельный модуль в SaaS-контуре (C:\\Agents\\saas\\worker\\).
 """
+try:  # сборщики кладут worker/ в sys.path; скрипты импортируют как worker.db_pg
+    import ozon_ad_rules as _ozon_ad_rules
+except ImportError:  # pragma: no cover
+    from worker import ozon_ad_rules as _ozon_ad_rules
 import os
 import re
 import json
@@ -1646,8 +1650,11 @@ def recompute_ozon_daily_ad(date_from, date_to):
                 "FROM tenant.ozon_daily_sku_ad "
                 "WHERE cabinet_id = %s AND product_id IS NOT NULL "
                 "AND date >= %s AND date <= %s "
+                # Кампании за счёт Ozon (worker/ozon_ad_rules.py, решение владельца 25.12.2026).
+                "AND campaign_id NOT IN (SELECT campaign_id FROM tenant.ozon_daily_campaign_ad "
+                "  WHERE cabinet_id = %s AND " + _ozon_ad_rules.excluded_name_sql() + ") "
                 "GROUP BY product_id, date",
-                [cid, date_from, date_to],
+                [cid, date_from, date_to, cid],
             )
             sums = cur.fetchall()
             for r in sums:
