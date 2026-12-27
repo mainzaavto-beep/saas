@@ -272,7 +272,7 @@ export default function SummaryPage({ cabinetId }) {
   //    title.
   const filteredTotals = useMemo(() => {
     const ft = {
-      ordered: 0, sold: 0, cancelled: 0, returns: 0, selfBuyout: 0,
+      ordered: 0, sold: 0, cancelled: 0, returns: 0, selfBuyout: 0, notBought: 0,
       buyoutSold: 0, buyoutResolved: 0,
       orderRub: 0, salesRub: 0, costRub: 0, commission: 0, logistics: 0,
       acquiring: 0, loyalty: 0, tax: 0, profit: 0, stock: 0, returnLogistics: 0,
@@ -282,6 +282,7 @@ export default function SummaryPage({ cabinetId }) {
       ft.ordered += i.ordered || 0;
       ft.sold += i.sold || 0;
       ft.cancelled += i.cancelled || 0;
+      ft.notBought += i.notBought || 0;
       ft.returns += i.returns || 0;
       ft.selfBuyout += i.selfBuyout || 0;
       ft.buyoutSold += i.buyoutSold || 0;
@@ -546,6 +547,7 @@ export default function SummaryPage({ cabinetId }) {
                 <Td right>{num(it.ordered)}</Td>
                 <Td right>{num(it.sold)}</Td>
                 <Td right>{num(it.cancelled)}</Td>
+                <Td right>{it.platform === "wb" ? num(it.notBought) : "—"}</Td>
                 <Td right>{num(it.returns)}</Td>
                 <Td right><span style={{ color: (it.returnLogistics || 0) > 0 ? C.neg : C.faint }}>{money(it.returnLogistics)}</span></Td>
                 <Td right>{num(it.stock)}</Td>
@@ -586,6 +588,7 @@ export default function SummaryPage({ cabinetId }) {
                 <td style={tdFootR}>{num(ft.ordered)}</td>
                 <td style={tdFootR}>{num(ft.sold)}</td>
                 <td style={tdFootR}>{num(ft.cancelled)}</td>
+                <td style={tdFootR}>{num(ft.notBought)}</td>
                 <td style={tdFootR}>{num(ft.returns)}</td>
                 <td style={{ ...tdFootR, color: ft.returnLogistics > 0 ? C.neg : C.faint }}>{money(ft.returnLogistics)}</td>
                 <td style={tdFootR}>{num(ft.stock)}</td>
@@ -801,6 +804,8 @@ const COLS = [
   { key: "ordered",     label: "Заказано",       minW: 80, sort: "num" },
   { key: "sold",        label: "Продано",        minW: 70, sort: "num" },
   { key: "cancelled",   label: "Отмен",          minW: 60, sort: "num" },
+  { key: "notBought",   label: "Невыкупы",       minW: 75, sort: "num",
+    hint: "WB: заказ довезли, покупатель не забрал — по дню, когда WB списал логистику (в ту же дату, что её рубли в «Логистике»). «Отмен» — по дате заказа" },
   { key: "returns",     label: "Возвраты",       minW: 70, sort: "num" },
   { key: "returnLogistics", label: "Убыток возвр.", minW: 90, sort: "num" },
   { key: "stock",       label: "Остаток",        minW: 75, sort: "num" },
