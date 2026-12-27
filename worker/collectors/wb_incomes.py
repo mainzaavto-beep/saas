@@ -33,6 +33,17 @@ quantity = ПРИНЯТО, NULL пока не принято (date_close IS NULL
 факта приёмки отличаем от «ещё не известно». quantity_declared (миграция 056) —
 заявленное количество, есть всегда.
 
+21.12.2026 (двухэтапное списание с ФФ, миграция 096, спека
+docs/superpowers/specs/2026-12-21-ff-two-stage-writeoff-design.md): по товару пишем ещё
+unloading_qty (unloadingQuantity), accepted_live (acceptedQuantity как есть, до factDate —
+сигнал «WB начал приёмку»), ready_for_sale_qty (readyForSaleQuantity — поступило в продажу,
+окончательное списание); по поставке supply_date, actual_warehouse_id. Удалённая поставка
+пропадает из POST-списка, а GET отвечает 400 «поставка удалена» — раньше она навсегда
+оставалась у нас со старым статусом. Теперь, кроме кандидатов из списка, переопрашиваем
+незавершённые поставки окна, которых в списке нет; 400 «удалена» → deleted_at (строки не
+удаляем). Принятая поставка терминальна, когда поступило в продажу ≥ принятого либо прошло
+READY_DAYS дней после factDate (db_pg.wb_incomes_terminal_ids).
+
 Мягкая деградация. SAAS_PROBE=1 — дамп списка и окна, без записи.
 
 Exit-коды (контракт orchestrator.py:80-82): 0 — прогон состоялся (в том числе когда
@@ -62,6 +73,9 @@ SUPPLY_GOODS_URL = "https://supplies-api.wildberries.ru/api/v1/supplies/{id}/goo
 INCOMES_DAYS = int(os.getenv("SAAS_INCOMES_DAYS", "90"))
 MAX_ATTEMPTS = 4
 BETWEEN_CALLS = 0.4  # пауза между detail/goods — лимиты supplies-api строгие
+
+# Ответ «поставка удалена» (400 supplies-api) — отличаем от недоступности (None).
+DELETED = object()
 
 # Сколько поставок не удалось опросить в последнем прогоне (для partial_exit_code).
 _NOT_FETCHED = 0
@@ -99,9 +113,20 @@ def _request(method, url, body=None):
             print(f"  {resp.status_code} {url} ({attempt}/{MAX_ATTEMPTS})", flush=True)
             time.sleep(2 * attempt)
             continue
+        if resp.status_code == 400 and is_deleted_response(resp.text):
+            return DELETED
         print(f"  ОШИБКА {resp.status_code} {url}: {resp.text[:200]}", flush=True)
         return None
     return None
+
+
+def is_deleted_response(text):
+    """400 supplies-api на удалённую поставку: detail «…поставка удалена» (проба 21.12.2026)."""
+    return "поставка удалена" in (text or "").lower()
+
+
+def _int_or_none(v):
+    return int(v) if v is not None else None
 
 
 def _get(url):
@@ -127,6 +152,8 @@ def parse_rows(income_id, detail, goods) -> list[dict]:
     date = (detail.get("createDate") or "")[:10] or None
     date_close = (detail.get("factDate") or "")[:10] if accepted else None
     last_change = detail.get("updatedDate")
+    supply_date = (detail.get("supplyDate") or "")[:10] or None
+    actual_wh = detail.get("actualWarehouseID") or None
     out = []
     for g in goods or []:
         nm = g.get("nmID")
@@ -148,6 +175,12 @@ def parse_rows(income_id, detail, goods) -> list[dict]:
             "quantity_declared": int(declared_qty) if declared_qty is not None else None,
             "total_price": None,  # supplies-api сумму по строке не отдаёт
             "status": status,
+            "unloading_qty": _int_or_none(g.get("unloadingQuantity")),
+            "accepted_live": _int_or_none(accepted_qty),
+            "ready_for_sale_qty": _int_or_none(g.get("readyForSaleQuantity")),
+            "supply_date": supply_date,
+            "actual_warehouse_id": int(actual_wh) if actual_wh else None,
+            "deleted_at": None,
         })
     return out
 
@@ -178,17 +211,32 @@ def collect():
     terminal = db_pg.wb_incomes_terminal_ids()
     to_fetch = [it for it in candidates if it["supplyID"] not in terminal]
     skipped_terminal = len(candidates) - len(to_fetch)
+    # Незавершённые у нас, но пропавшие из списка WB — скорее всего удалены: переспрашиваем.
+    listed = {it["supplyID"] for it in data if it.get("supplyID") is not None}
+    vanished = [sid for sid in db_pg.wb_incomes_open_ids(cutoff) if sid not in listed and sid not in terminal]
+    to_fetch += [{"supplyID": sid} for sid in vanished]
+    deleted = []
 
     rows = []
     fetched = 0
     for it in to_fetch:
         sid = it["supplyID"]
         detail = _get(SUPPLY_DETAIL_URL.format(id=sid))
+        if detail is DELETED:
+            deleted.append(sid)
+            fetched += 1
+            time.sleep(BETWEEN_CALLS)
+            continue
         if detail is None:
             print(f"  [{sid}] детали недоступны, пропуск", flush=True)
             continue
         time.sleep(BETWEEN_CALLS)
         goods = _get(SUPPLY_GOODS_URL.format(id=sid))
+        if goods is DELETED:
+            deleted.append(sid)
+            fetched += 1
+            time.sleep(BETWEEN_CALLS)
+            continue
         if goods is None:
             print(f"  [{sid}] товарные строки недоступны, пропуск", flush=True)
             continue
@@ -199,8 +247,12 @@ def collect():
     _NOT_FETCHED = len(to_fetch) - fetched
     print(f"[wb_incomes] окно {cutoff}..сегодня: поставок {len(candidates)}, "
           f"терминальных пропущено {skipped_terminal}, опрошено {fetched}"
+          + (f", пропали из списка {len(vanished)}" if vanished else "")
+          + (f", удалены у WB {len(deleted)}: {deleted}" if deleted else "")
           + (f", не опрошено {_NOT_FETCHED} из {len(to_fetch)}" if _NOT_FETCHED else ""),
           flush=True)
+    if deleted:
+        db_pg.wb_incomes_mark_deleted(deleted)
     if not rows:
         # Не «ПРОПУСК»: прогон состоялся, просто нет ни одной новой/изменившейся
         # поставки (все терминальные). Строк 0 — законный исход, не деградация.

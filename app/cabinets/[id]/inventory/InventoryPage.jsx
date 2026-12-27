@@ -22,6 +22,7 @@ import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { ShipmentFormModal } from "../shipments/ShipmentFormModal.jsx";
 import { TransferFormModal } from "./TransferFormModal.jsx";
 import { LocationsManager } from "./LocationsManager.jsx";
+import { FfFromOrders } from "./FfFromOrders.jsx";
 import { ALERT } from "@/lib/callout.js";
 import Link from "next/link";
 
@@ -115,6 +116,9 @@ export default function InventoryPage({ cabinetId }) {
   return (
     <div style={{ fontFamily: FONT, color: C.ink, padding: "20px 28px", maxWidth: 1500, margin: "0 auto" }}>
       <Header />
+
+      {/* «На ФФ из закупок ≈» — принято по «Учтено» − ушло на WB/Ozon (02.12.2026) */}
+      <FfFromOrders cabinetId={cabinetId} />
 
       {/* Баннеры здоровья журнала движений (спека «Склады 2.0» §3.5) */}
       {ledger?.mismatch > 0 && (

@@ -1009,7 +1009,10 @@ def upsert_wb_supplies_many(rows):
 #     миграция 055 + 056 (quantity_declared) — старый statistics-api /supplier/incomes
 #     отключён WB, фикс раунд 1, 2026-09-07, см. worker/collectors/wb_incomes.py) ---
 _WB_INCOMES_COLS = ["income_id", "nm_id", "barcode", "number", "date", "date_close", "last_change",
-                     "warehouse_name", "tech_size", "quantity", "quantity_declared", "total_price", "status"]
+                     "warehouse_name", "tech_size", "quantity", "quantity_declared", "total_price", "status",
+                     # миграция 096 (21.12.2026): двухэтапное списание с ФФ
+                     "unloading_qty", "accepted_live", "ready_for_sale_qty", "supply_date",
+                     "actual_warehouse_id", "deleted_at"]
 
 
 def upsert_wb_incomes_many(rows):
@@ -1024,9 +1027,36 @@ def wb_incomes_terminal_ids() -> set:
     Коды отклонения/отмены WB неизвестны (в живых данных наблюдались только 1, 3
     и 5) — дополнить множество терминальных статусов при появлении. Последствие
     неполноты этого списка — лишний повторный опрос, не потеря данных."""
-    rows = query("SELECT DISTINCT income_id FROM tenant.wb_incomes "
-                 "WHERE status = '5' AND date_close IS NOT NULL")
+    # 21.12.2026 (миграция 096): принятая поставка терминальна, только когда всё принятое поступило в
+    # продажу (ready_for_sale_qty) либо прошло WB_INCOMES_READY_DAYS после приёмки; удалённая — всегда.
+    rows = query("SELECT income_id FROM tenant.wb_incomes GROUP BY income_id "
+                 "HAVING bool_or(deleted_at IS NOT NULL) OR (bool_and(status = '5' AND date_close IS NOT NULL) "
+                 "  AND (MAX(date_close)::date < current_date - %s "
+                 "       OR COALESCE(SUM(ready_for_sale_qty), -1) >= COALESCE(SUM(quantity), 0)))",
+                 (WB_INCOMES_READY_DAYS,))
     return {r["income_id"] for r in rows}
+
+
+WB_INCOMES_READY_DAYS = 14
+
+
+def wb_incomes_open_ids(cutoff) -> list:
+    """Незавершённые (не статус 5 с датой приёмки), не удалённые поставки окна — для переопроса тех,
+    что пропали из POST-списка WB (удалённые)."""
+    rows = query("SELECT DISTINCT income_id FROM tenant.wb_incomes "
+                 "WHERE deleted_at IS NULL AND date >= %s AND NOT (status = '5' AND date_close IS NOT NULL)",
+                 (cutoff,))
+    return [r["income_id"] for r in rows]
+
+
+def wb_incomes_mark_deleted(ids) -> int:
+    """Поставка удалена у WB (400 «поставка удалена»): ставим deleted_at, строки не удаляем."""
+    if not ids:
+        return 0
+    with get_connection() as conn:
+        cur = conn.execute("UPDATE tenant.wb_incomes SET deleted_at = now() "
+                           "WHERE income_id = ANY(%s) AND deleted_at IS NULL", (list(ids),))
+        return cur.rowcount
 
 
 # --- wb_fbs_tasks (FBS-задания WB, marketplace-api /api/v3/orders) ---
