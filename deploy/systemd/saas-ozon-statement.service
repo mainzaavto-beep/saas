@@ -1,0 +1,25 @@
+[Unit]
+Description=SAAS — ежемесячный сторож «база ↔ документы Ozon» (финотчёт + отчёт о реализации)
+After=network.target postgresql.service
+OnFailure=saas-failure@%n.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/agents/saas
+Environment=TZ=Europe/Moscow
+User=root
+# worker/ozon_statement_check.py (правила — worker/ozon_statement_core.py):
+# прошлый месяц, кабинеты SAAS_COLLECT_CABINETS. Сверяет остаток на начало +
+# начисления − выплаты = остаток на конец, каждую статью логистики, отчёт о
+# реализации; новая статья Ozon — красный. Только чтение (Ozon и БД под saas_ro).
+# Код 1 — расхождение, 3 — не проверено (Ozon/БД, отчёт ещё не опубликован):
+# оба валят юнит → письмо saas-failure. Из env нужен только /etc/saas-worker.env
+# (ключи магазина расшифровываются как в оркестраторе).
+ExecStart=/bin/bash -c 'set -a; . /etc/saas-worker.env; set +a; exec /opt/agents/data-presenter-agent/.venv/bin/python worker/ozon_statement_check.py'
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=saas-ozon-statement
+TimeoutStartSec=10min
+
+[Install]
+WantedBy=multi-user.target
