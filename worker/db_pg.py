@@ -1592,7 +1592,7 @@ _OZ_SKU_AD_COLS = ["date", "campaign_id", "sku", "product_id", "spend",
                    "views", "clicks", "ordered_units", "ordered_amount"]
 
 
-def upsert_ozon_sku_ad_many(rows, date_from, date_to):
+def upsert_ozon_sku_ad_many(rows, date_from, date_to, campaign_ids):
     """Batch DELETE+INSERT рекламы Ozon товар×день×кампания
     (tenant.ozon_daily_sku_ad, миграция 043). Источник — async-отчёт
     Performance API groupBy=DATE (сборщик ozon_sku_ad). Идемпотентность
@@ -1600,7 +1600,10 @@ def upsert_ozon_sku_ad_many(rows, date_from, date_to):
     отдаваться отчётом (расход обнулён/пересчитан Озоном), должна исчезнуть
     из окна, а не остаться от прошлого прогона. DELETE и INSERT — одна
     транзакция (get_connection коммитит на выходе): упавший прогон не
-    оставляет дыру вместо данных."""
+    оставляет дыру вместо данных.
+    campaign_ids (26.12.2026) — кампании ОДНОГО отчёта: пересобираются только их
+    строки окна, чтобы каждый готовый отчёт сохранялся сразу (81 кампания = 9
+    отчётов по очереди, обрыв раньше терял и готовые)."""
     cid = _cabinet_id()
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     all_cols = ["cabinet_id"] + _OZ_SKU_AD_COLS + ["updated_at"]
@@ -1611,15 +1614,29 @@ def upsert_ozon_sku_ad_many(rows, date_from, date_to):
     batch = [[cid] + [r.get(c) for c in _OZ_SKU_AD_COLS] + [now] for r in rows]
     with get_connection() as conn:
         with conn.cursor() as cur:
-            if date_from and date_to:
-                cur.execute(
-                    "DELETE FROM tenant.ozon_daily_sku_ad "
-                    "WHERE cabinet_id = %s AND date >= %s AND date <= %s",
-                    [cid, date_from, date_to],
-                )
+            cur.execute(
+                "DELETE FROM tenant.ozon_daily_sku_ad "
+                "WHERE cabinet_id = %s AND date >= %s AND date <= %s "
+                "AND campaign_id = ANY(%s::bigint[])",
+                [cid, date_from, date_to, [int(c) for c in campaign_ids]],
+            )
             if batch:
                 cur.executemany(sql, batch)
     return len(rows)
+
+
+def drop_ozon_sku_ad_other_campaigns(date_from, date_to, campaign_ids):
+    """Убрать из окна товарной рекламы кампании, у которых в окне больше нет расхода
+    (campaign_ids — все кампании окна с расходом). Вызывается после сбора всех отчётов."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM tenant.ozon_daily_sku_ad "
+                "WHERE cabinet_id = %s AND date >= %s AND date <= %s "
+                "AND campaign_id <> ALL(%s::bigint[])",
+                [_cabinet_id(), date_from, date_to, [int(c) for c in campaign_ids]],
+            )
+            return cur.rowcount
 
 
 def recompute_ozon_daily_ad(date_from, date_to):
@@ -1909,6 +1926,12 @@ def wb_geo_points() -> list:
     """Активные точки карты доставки с известным dest, по sort."""
     return query("SELECT code, city, dest FROM shared.wb_geo_points "
                  "WHERE is_active AND dest IS NOT NULL ORDER BY sort, code")
+
+
+def wb_delivery_points_done(day: str) -> int:
+    """Сколько точек карты доставки уже снято за день."""
+    return query("SELECT count(DISTINCT point_code) AS c FROM tenant.wb_delivery_probe "
+                 "WHERE cabinet_id = %s AND probe_date = %s", (_cabinet_id(), day))[0]["c"]
 
 
 _WB_DELIVERY_COLS = ["nm_id", "size_name", "wh_id", "dist_km", "hours", "time1", "time2", "qty_at_wh", "in_stock"]

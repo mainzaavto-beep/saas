@@ -45,6 +45,14 @@ POLL_SLEEP = 5.0
 # юнита — при ~6 чанках на кабинет 10 минут на отчёт уже впритык, выше не
 # поднимать без пересмотра таймаута юнита.
 POLL_MAX = 120
+# Ночной тик (26.12.2026): 24.12 запущено ~80 кампаний → 9 отчётов вместо одного, а Ozon
+# строит на кабинет по одному и ночью — до 14+ мин каждый; 25 и 26.12 тик убит по таймауту
+# 1500 с, готовые отчёты терялись. Теперь: (1) отчёт сохраняется сразу; (2) ночью берём только
+# кампании, где товарная сумма дня ≠ сумме кампании (вчерашний день и ретро-правки), полный
+# пересбор 14 дней — вечером; (3) ждём отчёт дольше и сами останавливаемся до таймаута юнита
+# (SAAS_COLLECTOR_TIMEOUT_SEC=5400, следующий тик main — 05:15).
+POLL_MAX_NIGHT = 240
+NIGHT_BUDGET_S = 55 * 60     # новые отчёты не заказываем позже; + ~28 мин на последний < 5400 с
 # «Умный ритм»: наблюдения 2026-08-23 — дневные тики (05:15/09:00/12:00 MSK)
 # стабильно упираются в таймаут воркера из-за структурно медленной дневной
 # очереди async-отчётов Ozon (900с×2, потом даже 1500с), тогда как вечерний
@@ -89,8 +97,8 @@ _DATE_DMY = re.compile(r"^(\d{2})\.(\d{2})\.(\d{4})$")
 
 
 class PartialError(Exception):
-    """Чанк не собрался — окно писать нельзя (иначе DELETE снесёт больше,
-    чем INSERT вернёт). Прогон завершается exit 3, данные окна не трогаются."""
+    """Отчёт не собрался — кампании этого отчёта не трогаем (иначе DELETE снесёт больше,
+    чем INSERT вернёт); уже сохранённые отчёты прогона остаются. Exit 3."""
 
 
 def _num(s):
@@ -146,6 +154,28 @@ def _campaigns_in_window(since_s, to_s):
     return [str(r["campaign_id"]) for r in rows]
 
 
+def _campaigns_behind(since_s, to_s):
+    """Кампании, у которых товарная разбивка дня не сходится с расходом кампании: сначала самые
+    свежие дни и крупные суммы. Сюда же попадают ретро-правки Ozon и «Корректировки»."""
+    rows = db_pg.query(
+        "WITH c AS (SELECT campaign_id, date, SUM(spend)::numeric AS s FROM tenant.ozon_daily_campaign_ad "
+        "           WHERE date >= %s AND date <= %s GROUP BY 1, 2), "
+        "     k AS (SELECT campaign_id, date, SUM(spend) AS s FROM tenant.ozon_daily_sku_ad "
+        "           WHERE date >= %s AND date <= %s GROUP BY 1, 2) "
+        "SELECT campaign_id FROM c FULL JOIN k USING (campaign_id, date) "
+        "WHERE ABS(COALESCE(c.s, 0) - COALESCE(k.s, 0)) > 0.01 "
+        "GROUP BY campaign_id ORDER BY MAX(date) DESC, MAX(COALESCE(c.s, 0)) DESC, campaign_id",
+        (since_s, to_s, since_s, to_s))
+    return [str(r["campaign_id"]) for r in rows]
+
+
+def _targets(campaigns, behind, night):
+    """Очередь кампаний прогона: ночью — только отстающие, иначе все, отстающие первыми."""
+    known = set(campaigns)
+    first = [c for c in behind if c in known]
+    return first if night else first + [c for c in campaigns if c not in set(first)]
+
+
 def _chunk_key(campaign_ids, since_s, to_s):
     """Детерминированный короткий ключ чанка (дата-окно + набор кампаний) —
     им сверяем, что pending-отчёт из прошлого тика относится к ТОМУ ЖЕ
@@ -194,7 +224,7 @@ def _download(link, token, campaign_ids):
     return [(n, zf.read(n).decode("utf-8-sig", errors="replace")) for n in zf.namelist()]
 
 
-def _fetch_report(token, campaign_ids, since_s, to_s, cid):
+def _fetch_report(token, campaign_ids, since_s, to_s, cid, poll_max=POLL_MAX):
     """(переиспользовать pending | create) → poll → download → список членов
     ZIP [(имя, текст)]. Любой сбой → PartialError; если отчёт остался
     незавершённым (ещё готовится / временная ошибка проверки статуса),
@@ -243,7 +273,7 @@ def _fetch_report(token, campaign_ids, since_s, to_s, cid):
         raise PartialError(f"create без UUID: {r.text[:120]}")
     created = datetime.now(timezone.utc)
     link = None
-    for _ in range(POLL_MAX):
+    for _ in range(poll_max):
         time.sleep(POLL_SLEEP)
         p = _request("get", f"{HOST}/api/client/statistics/{uuid}", token)
         if p.status_code != 200:
@@ -260,7 +290,7 @@ def _fetch_report(token, campaign_ids, since_s, to_s, cid):
             raise PartialError(f"отчёт {uuid} state={state}")
     if not link:
         raise PartialError(
-            f"отчёт {uuid} не готов за {POLL_MAX * POLL_SLEEP:.0f}с — "
+            f"отчёт {uuid} не готов за {poll_max * POLL_SLEEP:.0f}с — "
             f"PENDING uuid={uuid} chunk={chunk_key} "
             f"created={created.isoformat(timespec='seconds')}")
     return _download(link, token, campaign_ids)
@@ -343,7 +373,9 @@ def collect(since=None, to=None):
     # прогоне — мягкий skip, вечерний тик и так соберёт актуальные данные.
     now_msk = datetime.now()
     run_kind = os.getenv("SAAS_RUN_KIND", "")
-    if run_kind in FORCE_RUN_KINDS:
+    night = run_kind in FORCE_RUN_KINDS
+    t0 = time.monotonic()
+    if night:
         print(f"[ozon_sku_ad] тик {run_kind}: принудительный сбор, "
               f"дневное окно очереди не учитываем", flush=True)
     elif SKIP_WINDOW_MSK[0] <= now_msk.hour < SKIP_WINDOW_MSK[1]:
@@ -381,26 +413,40 @@ def collect(since=None, to=None):
               "(товарная реклама не обновится в этом прогоне)", flush=True)
         return 0
     sku_to_pid = _sku_map()
-    all_rows = []
     counters = {"bad_member": 0, "no_header": 0, "unresolved_sku": 0, "correction_sum": 0.0}
+    n = m = 0
     win_start = since
     while win_start <= to:
         win_end = min(win_start + timedelta(days=CHUNK_DAYS - 1), to)
         s, e = win_start.strftime("%Y-%m-%d"), win_end.strftime("%Y-%m-%d")
         campaigns = _campaigns_in_window(s, e)
-        print(f"  окно {s}..{e}: кампаний со spend>0: {len(campaigns)}", flush=True)
-        for i in range(0, len(campaigns), CHUNK_CAMPAIGNS):
-            chunk = campaigns[i:i + CHUNK_CAMPAIGNS]
-            members = _fetch_report(token, chunk, s, e, cid)
+        targets = _targets(campaigns, _campaigns_behind(s, e), night)
+        chunks = [targets[i:i + CHUNK_CAMPAIGNS] for i in range(0, len(targets), CHUNK_CAMPAIGNS)]
+        print(f"  окно {s}..{e}: кампаний со spend>0: {len(campaigns)}, "
+              f"берём {len(targets)} ({len(chunks)} отчётов)", flush=True)
+        for done, chunk in enumerate(chunks):
+            progress = f"сохранено отчётов {done} из {len(chunks)}"
+            if night and time.monotonic() - t0 > NIGHT_BUDGET_S:
+                raise PartialError(f"время тика вышло, {progress}, остальное — следующий тик")
+            try:
+                members = _fetch_report(token, chunk, s, e, cid, POLL_MAX_NIGHT if night else POLL_MAX)
+            except PartialError as ex:
+                raise PartialError(f"{progress}; {ex}") from ex
+            rows = []
             for name, text in members:
-                all_rows.extend(_parse_member(name, text, sku_to_pid, counters))
+                rows.extend(_parse_member(name, text, sku_to_pid, counters))
+            # Потеря целой кампании (bad_member) не должна коммититься молча.
+            if counters["bad_member"] > 0:
+                raise PartialError(f"{counters['bad_member']} членов отчёта без campaign_id в имени — "
+                                   f"отчёт не пишем, {progress}")
+            n += db_pg.upsert_ozon_sku_ad_many(rows, s, e, chunk)
+            m = db_pg.recompute_ozon_daily_ad(s, e)
+            print(f"  отчёт {done + 1}/{len(chunks)}: строк {len(rows)}, "
+                  f"{time.monotonic() - t0:.0f}с от начала", flush=True)
+        db_pg.drop_ozon_sku_ad_other_campaigns(s, e, campaigns)
+        m = db_pg.recompute_ozon_daily_ad(s, e)
         win_start = win_end + timedelta(days=1)
-    # Потеря целой кампании (bad_member) не должна коммититься молча — окно не пишем.
-    if counters["bad_member"] > 0:
-        raise PartialError(f"{counters['bad_member']} членов отчёта без campaign_id в имени — окно не пишем")
     since_s, to_s = since.strftime("%Y-%m-%d"), to.strftime("%Y-%m-%d")
-    n = db_pg.upsert_ozon_sku_ad_many(all_rows, since_s, to_s)
-    m = db_pg.recompute_ozon_daily_ad(since_s, to_s)
     # Видимые счётчики — не молчим (урок «молчаливое падение очистки»).
     if counters["unresolved_sku"]:
         print(f"  ⚠️ sku без товара в каталоге: {counters['unresolved_sku']} строк "
@@ -425,5 +471,5 @@ if __name__ == "__main__":
         collect(datetime.fromisoformat(s) if s else None,
                 datetime.fromisoformat(t) if t else None)
     except PartialError as e:
-        print(f"[ozon_sku_ad] PARTIAL: {e} — окно НЕ записано", flush=True)
+        print(f"[ozon_sku_ad] PARTIAL: {e}", flush=True)
         sys.exit(3)

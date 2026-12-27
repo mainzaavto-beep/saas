@@ -67,6 +67,12 @@ def main():
     day = datetime.now(MSK).date().isoformat()
     nm_ids = db_pg.wb_delivery_targets()
     points = db_pg.wb_geo_points()
+    # Второй тик таймера (07:45, 26.12.2026) — страховка от разового отказа витрины ночью:
+    # все точки за сегодня уже сняты → выходим. Ручной запуск (--run-kind manual) переснимает.
+    if not probe and os.environ.get("SAAS_RUN_KIND") == "wbdelivery" and points \
+            and db_pg.wb_delivery_points_done(day) >= len(points):
+        print(f"карта доставки WB: {day} уже снята по всем {len(points)} точкам — пропуск")
+        return 0
     print(f"карта доставки WB: {day}, товаров {len(nm_ids)}, точек {len(points)}{' (PROBE, без записи)' if probe else ''}")
     total = {"rows": 0}
 

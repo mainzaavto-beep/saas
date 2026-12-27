@@ -3,6 +3,8 @@ Description=SAAS WB Delivery — снимок сроков доставки WB �
 
 [Timer]
 OnCalendar=*-*-* 04:30:00
+# Повтор, если ночью витрина не ответила (26.12.2026): снимок за сегодня полный → сборщик сразу выходит.
+OnCalendar=*-*-* 07:45:00
 Persistent=true
 AccuracySec=1min
 

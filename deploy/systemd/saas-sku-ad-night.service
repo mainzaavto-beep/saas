@@ -18,7 +18,9 @@ Group=root
 # в расписании, а не ограничение API (проверено 2026-09-05: campaign-реклама
 # за вчера уже собрана к 06:06, per-SKU — нет). Таймер запускает этот юнит
 # в 03:30 MSK — вне SKIP_WINDOW_MSK (4-16), сборщик реально отработает.
-Environment=SAAS_COLLECTOR_TIMEOUT_SEC=1500
+# 90 мин (было 25): до 9 отчётов по очереди, сборщик сам перестаёт заказывать новые через 55 мин
+# (NIGHT_BUDGET_S) и заканчивает до основного тика 05:15.
+Environment=SAAS_COLLECTOR_TIMEOUT_SEC=5400
 # Симметрия с saas-worker: явный TZ защищает окно MSK ozon_sku_ad
 # (SKIP_WINDOW_MSK) от переезда сервера на другой часовой пояс — сейчас
 # совпадает с системным Europe/Moscow, но сборщик полагается на
@@ -28,7 +30,7 @@ ExecStart=/opt/agents/saas/worker/run_saas_collect.sh skuad
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=saas-sku-ad-night
-TimeoutStartSec=30min
+TimeoutStartSec=95min
 
 [Install]
 WantedBy=multi-user.target
