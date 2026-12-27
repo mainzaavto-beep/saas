@@ -1,0 +1,12 @@
+[Unit]
+Description=SAAS Orders 30m — заказы и продажи WB + заказы Ozon каждые 30 минут
+
+[Timer]
+# :10 и :40 — мимо saas-metrics30m (:00/:30) и стартов основного тика saas-worker
+# (05:15, 09:00, 12:00, 17:00). Совпадение с ещё идущим main гасит общий flock.
+OnCalendar=*:10/30
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

@@ -8,6 +8,7 @@
 #   $1 = режим: "main" (14 сборщиков, без остатков) | "stocks" (только остатки)
 #        | "skuad" (только ozon_sku_ad, ночной тик)
 #        | "fbsstatus" (только wb_fbs_status, часовой опрос статусов FBS)
+#        | "orders30m" (wb_orders, ozon_orders, wb_ads, ozon_efficiency — заказы и реклама WB/Ozon каждые 30 мин)
 #   $2 = дней назад FROM (по умолчанию: main=2, stocks=0, skuad=2)
 #   $3 = дней назад TO   (по умолчанию: 0 = сегодня)
 set -uo pipefail
@@ -91,9 +92,30 @@ CABINET_COLLECTORS="ozon_cabinet_search,ozon_cabinet_traffic,ozon_cabinet_prices
 # временный контекст, НЕ профиль Ozon). Тот же venv/Xvfb/flock, что у кабинета Ozon
 # (один Xvfb; таймеры 04:30 и 06:00/20:00 не пересекаются). Окно — сегодня.
 WBDELIVERY_COLLECTORS="wb_delivery_probe"
+# 2026-12-24: заказы/продажи WB каждые 30 минут (таймер saas-orders30m, :10 и :40) —
+# свежая СПП и сумма заказов за сегодня; раньше заказы после 17:00 появлялись только
+# утром. statistics-api supplier/orders обновляется WB примерно раз в 30 мин — чаще
+# смысла нет. Окно — вчера..сегодня (flag=0 отдаёт всё, что изменилось с dateFrom).
+# supplier/orders — 1 запрос в минуту на токен, поэтому с основным тиком (тоже
+# wb_orders) НЕ параллелимся: общий flock /run/lock/saas-wb-orders.lock. orders30m
+# при занятом замке пропускает тик сразу (-n, код 75 = SuccessExitStatus юнита), main
+# ждёт до 30 мин, пока дособерёт orders30m (тот ограничен таймаутом сборщика 600 с).
+# 2026-12-25: + ozon_orders (заказы Ozon за сегодня — для прикидки прибыли дня). В этом
+# тике окно вчера..сейчас без пола 45 дней и без досбора незавершённых (≈ 2–5 с); полный
+# пересбор статусов — по-прежнему в main. Под тем же замком: main тоже гоняет ozon_orders.
+# 2026-12-25 (вечер): + wb_ads — расход рекламы WB за сегодня для «Прогноза прибыли»; в этом тике
+# только кампании, способные тратить (≈20 из 214) → 1 запрос fullstats вместо 5 (≈4 мин).
+# + ozon_efficiency — расход рекламы Ozon (Performance API /statistics/daily, один запрос, ≈1 с, сегодня тоже
+# отдаёт); сбои API сборщик сам не роняет (пересчёт из уже собранного tenant.ozon_daily_campaign_ad).
+ORDERS30M_COLLECTORS="wb_orders,ozon_orders,wb_ads,ozon_efficiency"
+WB_ORDERS_LOCK=/run/lock/saas-wb-orders.lock
 
 case "$MODE" in
-  main)       COLLECTORS="$MAIN_COLLECTORS";       DAYS_FROM="${DAYS_FROM:-2}" ;;
+  main)       COLLECTORS="$MAIN_COLLECTORS";       DAYS_FROM="${DAYS_FROM:-2}"
+              LOCK="flock -w 1800 -E 75 $WB_ORDERS_LOCK" ;;
+  orders30m)  COLLECTORS="$ORDERS30M_COLLECTORS";  DAYS_FROM="${DAYS_FROM:-1}"
+              export SAAS_COLLECTOR_TIMEOUT_SEC="${SAAS_COLLECTOR_TIMEOUT_SEC:-600}"
+              LOCK="flock -n -E 75 $WB_ORDERS_LOCK" ;;
   stocks)     COLLECTORS="$STOCKS_COLLECTORS";     DAYS_FROM="${DAYS_FROM:-0}" ;;
   metrics30m) COLLECTORS="$METRICS30M_COLLECTORS"; DAYS_FROM="${DAYS_FROM:-0}" ;;
   references) COLLECTORS="$REFERENCES_COLLECTORS"; DAYS_FROM="${DAYS_FROM:-0}" ;;
@@ -107,7 +129,7 @@ case "$MODE" in
               PY=/opt/agents/saas/worker/.venv-cabinet/bin/python
               export DISPLAY=:99; unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
               LOCK="flock -w 600 -E 75 /run/lock/saas-cabinet.lock" ;;
-  *) echo "Неизвестный режим: $MODE (ожидаются main|stocks|metrics30m|references|skuad|fbsstatus|cabinet|wbdelivery)" >&2; exit 1 ;;
+  *) echo "Неизвестный режим: $MODE (ожидаются main|stocks|metrics30m|references|skuad|fbsstatus|cabinet|wbdelivery|orders30m)" >&2; exit 1 ;;
 esac
 
 # Диапазон дат: FROM = сегодня − DAYS_FROM, TO = сегодня − DAYS_TO.
@@ -128,5 +150,8 @@ echo "=== SaaS collect [$MODE] $(date) — период $FROM..$TO ===" >> /opt/
 cd /opt/agents/saas
 ${LOCK:-} $PY -m worker.orchestrator --all --collectors "$COLLECTORS" --date-from "$FROM" --date-to "$TO" --run-kind "$MODE" >> /opt/agentsDB/logs/saas_worker.log 2>&1
 EXIT=$?
+if [ "$MODE" = "orders30m" ] && [ "$EXIT" = "75" ]; then
+  echo "  пропуск: замок $WB_ORDERS_LOCK занят (идёт основной тик)" >> /opt/agentsDB/logs/saas_worker.log
+fi
 echo "EXIT=$EXIT" >> /opt/agentsDB/logs/saas_worker.log
 exit $EXIT

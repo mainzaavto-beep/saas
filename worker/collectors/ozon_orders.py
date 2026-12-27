@@ -49,10 +49,23 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 import db_pg
-from ozon_client import OzonClient, REQUEST_PAUSE_SEC
+import requests
+from ozon_client import OzonClient, OzonError, REQUEST_PAUSE_SEC
 from ozon_accruals import resolve_window
 
 STALE_MAX_DAYS = 180  # потолок досбора незавершённых: старше — не переспрашиваем
+FAST_RUN_KIND = "orders30m"  # 30-минутный тик: узкое окно, без досбора (см. шапку)
+
+
+def _fast():
+    return os.getenv("SAAS_RUN_KIND") == FAST_RUN_KIND
+
+
+def _is_transient(e):
+    """429/сеть/5xx не прошли за все повторы ozon_client — временная недоступность."""
+    if isinstance(e, OzonError):
+        return str(e).startswith("Исчерпаны попытки")
+    return isinstance(e, (requests.RequestException, TimeoutError, ConnectionError))
 
 
 def _resolve_pid(prod, sku2pid, offer2pid):
@@ -181,7 +194,12 @@ def collect(since=None, to=None):
     db_pg.init()
     cli = OzonClient()
 
+    fast = _fast()
     d_from, d_to = resolve_window(since, to, cap_to_yesterday=False)
+    if fast:
+        # 30-минутный тик: ровно переданное окно (по умолчанию вчера), без пола 45 дней.
+        d_from = datetime.fromisoformat(since).date() if since else d_to - timedelta(days=1)
+        d_from = min(d_from, d_to)
     now_utc = datetime.now(timezone.utc)
     since_dt = datetime.combine(d_from, datetime.min.time(), tzinfo=timezone.utc)
     if d_to >= now_utc.date():
@@ -226,7 +244,10 @@ def collect(since=None, to=None):
     # его сбой не должен ронять прогон в failed — это partial (exit 3, контракт оркестратора).
     stale_ok = True
     try:
-        written += refresh_stale(cli, since, sku2pid, offer2pid)
+        if fast:
+            print("[ozon_orders] досбор незавершённых: пропущен (30-минутный тик)", flush=True)
+        else:
+            written += refresh_stale(cli, since, sku2pid, offer2pid)
     except Exception:
         stale_ok = False
         print("[ozon_orders] PARTIAL: досбор незавершённых упал, основное окно записано:", flush=True)
@@ -243,4 +264,11 @@ if __name__ == "__main__":
     os.environ["NO_PROXY"] = "*"
     s = sys.argv[1] if len(sys.argv) > 1 else None
     t = sys.argv[2] if len(sys.argv) > 2 else None
-    collect(s, t)
+    try:
+        collect(s, t)
+    except Exception as e:
+        if not (_fast() and _is_transient(e)):
+            raise
+        print(f"[ozon_orders] PARTIAL: {e} — слот пропущен, следующий тик через 30 мин",
+              file=sys.stderr, flush=True)
+        sys.exit(3)

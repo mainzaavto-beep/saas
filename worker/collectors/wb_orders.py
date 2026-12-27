@@ -22,29 +22,55 @@ ORDERS_URL = "https://statistics-api.wildberries.ru/api/v1/supplier/orders"
 SALES_URL = "https://statistics-api.wildberries.ru/api/v1/supplier/sales"
 
 
+# 2026-12-24: режим orders30m (таймер saas-orders30m) — 48 прогонов в сутки. Исчерпанные
+# 429 / сеть / 5xx WB там — пропущенный слот (через 30 мин тот же фид снимется заново),
+# а не сбой: сборщик выходит с 3 (partial), оркестратор держит его жёлтым
+# (SOFT_PARTIAL_BY_KIND). В остальных режимах (main, backfill, ручной) — как раньше,
+# исключение → exit 1 → failed. Повторов в orders30m меньше: тик короткий.
+FAST_RUN_KIND = "orders30m"
+
+
+class TransientFetchError(RuntimeError):
+    """429 / сеть / 5xx WB не прошли за все повторы — временная недоступность."""
+
+
+def _attempts():
+    return 3 if os.getenv("SAAS_RUN_KIND") == FAST_RUN_KIND else 5
+
+
 def _fetch(url, date_from):
-    """Все записи начиная с date_from одним запросом. flag=0 = все. Retry на 429."""
+    """Все записи начиная с date_from одним запросом. flag=0 = все. Retry на 429/сеть/5xx."""
     if not WB_TOKEN:
         raise RuntimeError("WB_TOKEN не выставлен воркером")
     headers = {"Authorization": WB_TOKEN}
     params = {"dateFrom": f"{date_from}T00:00:00", "flag": 0}
-    for attempt in range(5):
+    attempts = _attempts()
+    last = ""
+    for attempt in range(attempts):
         try:
             r = requests.get(url, headers=headers, params=params, timeout=120)
         except requests.RequestException as e:
-            if attempt == 4:
-                raise
-            print(f"  сетевой сбой ({e.__class__.__name__}), повтор...", flush=True)
-            time.sleep(10)
+            last = f"сетевой сбой {e.__class__.__name__}"
+            print(f"  {last}, повтор...", flush=True)
+            if attempt < attempts - 1:
+                time.sleep(10)
             continue
         if r.status_code == 429:
             wait = int(r.headers.get("Retry-After", 60))
+            last = "429"
             print(f"  429, жду {wait}с...", flush=True)
-            time.sleep(wait)
+            if attempt < attempts - 1:
+                time.sleep(wait)
+            continue
+        if r.status_code >= 500:
+            last = f"HTTP {r.status_code}"
+            print(f"  {last}, повтор...", flush=True)
+            if attempt < attempts - 1:
+                time.sleep(10)
             continue
         r.raise_for_status()
         return r.json()
-    raise RuntimeError(f"{url}: не удалось получить данные после 5 попыток")
+    raise TransientFetchError(f"{url}: не удалось получить данные после {attempts} попыток ({last})")
 
 
 def _in_range(rec, start, end):
@@ -99,4 +125,11 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     os.environ["NO_PROXY"] = "*"
     args = sys.argv[1:]
-    collect(args[0] if len(args) > 0 else None, args[1] if len(args) > 1 else None)
+    try:
+        collect(args[0] if len(args) > 0 else None, args[1] if len(args) > 1 else None)
+    except TransientFetchError as e:
+        if os.getenv("SAAS_RUN_KIND") != FAST_RUN_KIND:
+            raise
+        print(f"[wb_orders] PARTIAL: {e} — слот пропущен, следующий тик через 30 мин",
+              file=sys.stderr, flush=True)
+        sys.exit(3)

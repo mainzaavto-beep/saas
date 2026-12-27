@@ -16,6 +16,14 @@ SaaS-сборщик РЕКЛАМЫ WB → tenant.wb_daily_ad + tenant.wb_daily_m
   - tenant.wb_daily_metrics.ad_* — суммарно по моделям (для overview/Сводки)
 
 Идемпотентно. Токен из env WB_TOKEN (воркер выставляет).
+
+⚠️ 30-МИНУТНЫЙ ТИК (25.12.2026, режим orders30m, таймер saas-orders30m — для «Прогноза прибыли
+сегодня»): fullstats отдаёт не чаще 1 запроса в минуту на ≤50 кампаний, а у кабинета #1 их 214
+(193 завершены) — полный прогон ~4 мин. В этом тике берём только кампании, которые могли тратить
+в окне: активные/на паузе (статусы 9, 11) и все, что менялись с начала окна (завершённая сегодня
+тоже). Остальные в окне ничего не тратили, их отсутствие строки товара не обнуляет (upsert только
+по пришедшим данным). Временные ошибки (сеть/429/5xx) здесь — exit 3, мягкий partial
+(SOFT_PARTIAL_BY_KIND). Полный список — по-прежнему в main 4×/день.
 Запуск: python -m worker.collectors.wb_ads [YYYY-MM-DD] [YYYY-MM-DD]
   (по умолчанию — вчера; backfill: две даты).
 """
@@ -41,6 +49,24 @@ COUNT_URL = "https://advert-api.wildberries.ru/adv/v1/promotion/count"
 FULLSTATS_URL = "https://advert-api.wildberries.ru/adv/v3/fullstats"
 
 MODELS = ("edinaya", "ruchnaya", "cliki")
+FAST_RUN_KIND = "orders30m"
+LIVE_STATUSES = {9, 11}  # идут / на паузе
+
+
+def _fast():
+    return os.getenv("SAAS_RUN_KIND") == FAST_RUN_KIND
+
+
+def select_ids(groups, begin, fast):
+    """advertId из ответа promotion/count. fast — только кампании, способные тратить в окне
+    [begin, …]: статус 9/11 либо changeTime не раньше begin (см. шапку)."""
+    out = []
+    for g in groups or []:
+        live = g.get("status") in LIVE_STATUSES
+        for item in g.get("advert_list", []):
+            if not fast or live or str(item.get("changeTime") or "")[:10] >= begin:
+                out.append(item["advertId"])
+    return out
 
 
 def _wb_get(url, params=None):
@@ -112,13 +138,12 @@ def fetch_ads_range(begin, end, campaign_models, known):
     r = _wb_get(COUNT_URL)
     if r is None or r.status_code != 200:
         raise RuntimeError(f"ads count [{getattr(r,'status_code','?')}]: {(r.text[:200] if r else 'no resp')}")
-    all_ids = [
-        item["advertId"]
-        for group in r.json().get("adverts", [])
-        for item in group.get("advert_list", [])
-    ]
+    groups = r.json().get("adverts", [])
+    total = sum(len(g.get("advert_list", [])) for g in groups)
+    all_ids = select_ids(groups, begin, _fast())
     windows = _date_windows(begin, end)
-    print(f"  кампаний: {len(all_ids)} | окон ≤31д: {len(windows)}", flush=True)
+    print(f"  кампаний: {len(all_ids)}" + (f" из {total} (быстрый тик)" if _fast() else "")
+          + f" | окон ≤31д: {len(windows)}", flush=True)
 
     agg = defaultdict(lambda: defaultdict(lambda: {m: _empty_metric() for m in MODELS}))
     batch_size = 50
@@ -211,4 +236,11 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     os.environ["NO_PROXY"] = "*"
     args = sys.argv[1:]
-    collect(args[0] if len(args) > 0 else None, args[1] if len(args) > 1 else None)
+    try:
+        collect(args[0] if len(args) > 0 else None, args[1] if len(args) > 1 else None)
+    except Exception as e:
+        transient = (requests is not None and isinstance(e, requests.RequestException)) or "ads count [" in str(e)
+        if not (_fast() and transient):
+            raise
+        print(f"[wb_ads] PARTIAL: {e} — слот пропущен, следующий тик через 30 мин", file=sys.stderr, flush=True)
+        sys.exit(3)

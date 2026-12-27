@@ -26,6 +26,7 @@ UNIT_KIND = {
     "unit:saas-fbs-status.service": "fbsstatus",
     "unit:saas-sku-ad-night.service": "skuad",
     "unit:saas-wb-delivery.service": "wbdelivery",
+    "unit:saas-orders30m.service": "orders30m",
 }
 KIND_UNIT = {v: k[len("unit:"):] for k, v in UNIT_KIND.items()}
 ECHO_BEFORE = timedelta(minutes=70)

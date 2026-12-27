@@ -244,6 +244,17 @@ SITE_COLLECTORS = ["wb_delivery_probe"]
 # ретраев (~77 с; 15–22.10.2026 — 1–3 раза в сутки, юнит saas-metrics30m краснел).
 # Partial таких сборщиков — жёлтый (blocked), как у кабинета; в журнале — "partial".
 SOFT_PARTIAL_COLLECTORS = {"ozon_metrics_30m"}
+# То же, но только в своём режиме: wb_orders в 30-минутном тике (saas-orders30m, 2026-12-24)
+# выходит с 3 на исчерпанных 429/сети/5xx WB — слот пропущен, следующий через 30 мин.
+# В main/backfill тот же сборщик по-прежнему падает красным (сам wb_orders 3 там не отдаёт).
+# 2026-12-25: + ozon_orders (тот же тик; exit 3 отдаёт только в orders30m).
+SOFT_PARTIAL_BY_KIND = {"orders30m": {"wb_orders", "ozon_orders", "wb_ads"}}  # + wb_ads 25.12 вечер
+
+
+def _soft_partial(coll, run_kind=None):
+    """partial сборщика — жёлтый (blocked), а не сбой прогона?"""
+    kind = RUN_KIND if run_kind is None else run_kind
+    return coll in SOFT_PARTIAL_COLLECTORS or coll in SOFT_PARTIAL_BY_KIND.get(kind, ())
 
 # Для --collectors (явный список, любой набор). По умолчанию — все WB (как раньше).
 DEFAULT_COLLECTORS = WB_COLLECTORS
@@ -627,8 +638,8 @@ def _run_one(shop, cabinet, collectors, verbose, date_from, date_to):
                 _record_run(cid, coll, "partial", error=(err[-1] if err else None),
                             date_from=date_from, date_to=date_to, started_at=started,
                             rows_written=obs_rows, eff_date_from=obs_from, eff_date_to=obs_to)
-                if coll in CABINET_COLLECTORS or coll in SOFT_PARTIAL_COLLECTORS:
-                    # SOFT_PARTIAL_COLLECTORS — см. комментарий у константы.
+                if coll in CABINET_COLLECTORS or _soft_partial(coll):
+                    # SOFT_PARTIAL_COLLECTORS / SOFT_PARTIAL_BY_KIND — см. комментарий у констант.
                     # Ревью задачи 6, находка №3 / спека §4.3: partial у кабинета —
                     # это busy/day_not_ready (профиль занят, отчёт кабинета ещё не
                     # готов), а не сбой сборки. Прогон остаётся жёлтым (blocked),
@@ -867,7 +878,7 @@ def main():
     ap.add_argument("--date-to", dest="date_to", help="Backfill по дату (YYYY-MM-DD, по умолч. вчера)")
     ap.add_argument("--run-kind", dest="run_kind", default="manual",
                     help="Метка прогона для jobs.collector_runs "
-                         "(main|stocks|metrics30m|references|backfill|systemd|manual|skuad|fbsstatus|cabinet|wbdelivery)")
+                         "(main|stocks|metrics30m|references|backfill|systemd|manual|skuad|fbsstatus|cabinet|wbdelivery|orders30m)")
     args = ap.parse_args()
 
     global RUN_KIND
