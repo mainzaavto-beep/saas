@@ -9,6 +9,7 @@ import { calcWB, calcOzon } from "@/lib/unit.js";
 import { normalizeTaxMode } from "@/lib/tax.js";
 import { statusMap } from "@/lib/finItems.js";
 import { defaultPeriod } from "@/lib/period.js";
+import { wbSppByNm } from "@/lib/wbMetrics.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -176,16 +177,20 @@ async function computeWB(rates = {}, { includeInactive = false } = {}) {
       priceBuy: r.price_site != null && r.price_site > 0 ? r.price_site : null,
     };
   }
-  // SPP из daily_metrics — последнее не-NULL значение по nm_id.
+  // СПП из заказов за 30 дней по вчера (22.12.2026; раньше — daily_metrics.spp,
+  // который сборщик не пишет, колонка всегда была пустой). Своя СПП из заказов
+  // главнее цены сайта: price_site не обновляется с 07.09 (антибот WB), а налоги
+  // платятся с цены, по которой реально продали (решение владельца 22.12.2026).
   const sppAuto = {};
-  for (const r of await db.prepare(
-    `SELECT nm_id, spp FROM (
-       SELECT nm_id, spp,
-              ROW_NUMBER() OVER (PARTITION BY nm_id ORDER BY date DESC) AS rn
-       FROM daily_metrics WHERE spp IS NOT NULL
-     ) WHERE rn = 1`
-  ).all()) {
-    sppAuto[r.nm_id] = r.spp;
+  const sppEst = {};
+  {
+    const { from: sFrom, to: sTo } = defaultPeriod(30);
+    const s = await wbSppByNm(db, { from: sFrom, to: sTo });
+    for (const [nm, v] of Object.entries(s)) {
+      sppAuto[nm] = v.spp;
+      if (v.est) sppEst[nm] = true;
+      if (prices[nm]) prices[nm].priceBuy = null;
+    }
   }
   // Факт логистики за 30 дней по вчера (06.10.2026, зеркало Ozon-модели):
   // отчёт реализации по дате операции rr_dt. F — «К клиенту при продаже» на

@@ -385,6 +385,10 @@ Anthropic отвечает 403 «Request not allowed».
   → в `lib/unit.js` calcWB: priceBuy = price_site, fallback priceCabinet×(1−spp);
   price_buyer как базу налогов НЕ подавать. СПП в РНП: заказы периода →
   оценка из price_site → последний СПП из заказов (60 дн), оценки метятся ⚙.
+  **Юнитка WB (22.12.2026):** авто-СПП = `wbSppByNm` (`lib/wbMetrics.js`) — AVG `orders.spp` за 30 дн по
+  вчера, нет заказов → последний за 60 дн; при её наличии price_site НЕ используется (он застыл на 07.09);
+  раньше СПП читалась из мёртвого `daily_metrics.spp` и всегда была пустой. Ручная СПП в прикидке/«↧ в факт»
+  главнее всего (`mergeWbInput` в `lib/unit.js`). Налоги/эквайринг — от цены с СПП (решение владельца).
 - **Метрики Ozon**: `lib/ozonMetrics.js`.
 - **Реклама Ozon (канон с 2026-08-02): только «кабинет × день»** —
   `tenant.ozon_daily_efficiency.ad_spend` (Performance API, окна ≤60 дн).
