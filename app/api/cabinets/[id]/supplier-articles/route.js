@@ -16,6 +16,7 @@ import { staffConflict } from "@/lib/supplierPrivacy.js";
 import { buildItems, todayMsk } from "@/lib/purchaseItems.js";
 import { buildNovelties } from "@/lib/novelty.js";
 import { loadRounds, insertRound, setDevStarted } from "@/lib/noveltyData.js";
+import { directorySizeUsage, buildSupplierArticlesXlsx } from "@/lib/supplierArticlesXlsx.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,6 +37,17 @@ export const GET = withCabinet(async (req, { cabinet }) => {
   const suppliers = [...new Set(bundles.map((b) => b.order.supplier).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru"));
   // Названия товара у фабрик, поставщики и тексты позиций заказов — тайна владельца (16.11.2026): сотрудник видит
   // модель, фото и карточки WB/Ozon, но не алиасы, не блок «из заказов» и не список поставщиков.
+  // &format=xlsx — выгрузка в Excel с фото (30.11.2026): в файле названия у поставщиков, поэтому только владелец.
+  if (new URL(req.url).searchParams.get("format") === "xlsx") {
+    if (cabinet.role !== "owner") return bad("выгрузка справочника — только владельцу", 403);
+    const day = todayMsk();
+    const buf = await buildSupplierArticlesXlsx(items, directorySizeUsage(directory, bundles), { day: day.split("-").reverse().join(".") });
+    return new NextResponse(Buffer.from(buf), { headers: {
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "Content-Disposition": `attachment; filename="supplier-articles-${day}.xlsx"`,
+      "Cache-Control": "no-store",
+    } });
+  }
   if (cabinet.role !== "owner") {
     return NextResponse.json({ ok: true, items: items.map(({ aliases, ...a }) => { void aliases; return { ...a, aliases: [] }; }),
       unbound: [], suppliers: [], role: cabinet.role });

@@ -147,6 +147,8 @@ export default function SupplierArticlesPage({ cabinetId }) {
 
       <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12, flexWrap: "wrap" }}>
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Поиск: артикул, название, поставщик, nm_id" style={{ ...inp, minWidth: 280 }} />
+        {isOwner && <a href={`/api/cabinets/${cabinetId}/supplier-articles?format=xlsx`} download
+          title="Все модели с фото, поставщиками и заказанным по размерам" style={{ ...btn, color: C.ink, textDecoration: "none" }}>⬇ Скачать в Excel</a>}
         <a href={`/cabinets/${cabinetId}/purchase-items`} style={{ marginLeft: "auto", color: C.accent, fontSize: 13, textDecoration: "none" }}>📦 Товары в закупке</a>
       </div>
 
