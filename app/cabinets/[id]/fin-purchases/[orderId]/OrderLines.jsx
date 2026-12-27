@@ -2,7 +2,8 @@
 import { C, soft } from "@/lib/palette.js";
 import { useEffect, useMemo, useState } from "react";
 import CatalogPicker from "./CatalogPicker";
-import ModelPicker from "./ModelPicker";
+import ModelPicker, { filterModels } from "./ModelPicker";
+import { ZoomThumb, bigPhotoUrl, modelFullPhoto } from "../../PhotoZoom";
 import { inp, btn } from "./styles";
 import { lineDates, articleMatcher, normLabel, PROD_DAYS_DEFAULT, DELIVERY_DAYS_DEFAULT, LINE_STAGES, autoStage, ITEM_STATUS_LABELS, ITEM_STATUS_TONE } from "@/lib/purchaseItems.js";
 
@@ -22,6 +23,7 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit, isOwner 
   const [models, setModels] = useState(null);  // справочник моделей (внутренний артикул), для выбора и меток
   const [model, setModel] = useState(null);    // выбранная модель для новой строки
   const [modeling, setModeling] = useState(null); // 'new' | line id — открыт выбор модели
+  const [sug, setSug] = useState({ open: false, i: 0 }); // подсказки моделей при вводе названия новой позиции
   const calcBy = new Map(d.calc.lines.map((l) => [l.id, l]));
 
   useEffect(() => {
@@ -33,8 +35,19 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit, isOwner 
   }, [cabinetId]);
   const byId = useMemo(() => new Map((models || []).map((m) => [Number(m.id), m])), [models]);
   const match = useMemo(() => articleMatcher(models || []), [models]);
+  const suggestions = useMemo(() => (add.label.trim() ? filterModels(models, add.label, 12) : []), [models, add.label]);
   // Текст позиции для выбранной модели: название у поставщика этого заказа, иначе внутренний артикул.
   const labelFor = (m) => (m.aliases || []).find((a) => a.supplier && normLabel(a.supplier) === normLabel(d.order.supplier))?.code || m.code;
+
+  // Выбор модели из подсказки: модель ставится на позицию, текст — название у поставщика этого заказа либо артикул.
+  const pickSuggestion = (m) => { setModel(m); setAdd((a) => ({ ...a, label: labelFor(m) })); setSug({ open: false, i: 0 }); };
+  const onLabelKey = (e) => {
+    const open = sug.open && suggestions.length > 0;
+    if (e.key === "ArrowDown" && open) { e.preventDefault(); setSug({ open: true, i: (sug.i + 1) % suggestions.length }); }
+    else if (e.key === "ArrowUp" && open) { e.preventDefault(); setSug({ open: true, i: (sug.i - 1 + suggestions.length) % suggestions.length }); }
+    else if (e.key === "Enter" && open) { e.preventDefault(); pickSuggestion(suggestions[sug.i] || suggestions[0]); }
+    else if (e.key === "Escape") setSug({ open: false, i: 0 });
+  };
 
   async function addLine() {
     const body = { ...add, label: add.label || pick?.label || (model ? labelFor(model) : ""), platform: pick?.platform || null,
@@ -42,16 +55,25 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit, isOwner 
     if (await post("line_add", body)) { setAdd(EMPTY); setPick(null); setModel(null); }
   }
   // Метка модели у позиции: выбрана из списка (можно снять) либо найдена по названию/карточке (подсказка).
+  const lineModel = (l) => (l.article_id ? byId.get(Number(l.article_id)) : null) || match(l);
+  const modelName = (m) => m.name && <span style={{ color: C.ink, fontWeight: 400 }}> · {m.name}</span>;
+  // Фото позиции (21.12.2026): фото модели справочника, иначе карточки WB/Ozon; по клику — крупно.
+  const thumb = (m, cardPhoto, caption) => {
+    const src = m?.photo || cardPhoto;
+    if (!src) return <span style={{ width: 40, height: 40, borderRadius: 4, background: soft("line", 40), flex: "none" }} />;
+    const full = m?.photo ? (m.has_full ? modelFullPhoto(cabinetId, m.id) : null) : bigPhotoUrl(cardPhoto);
+    return <ZoomThumb src={src} full={full} size={40} caption={caption} style={{ flex: "none" }} />;
+  };
   const modelTag = (l) => {
     const chosen = l.article_id ? byId.get(Number(l.article_id)) : null;
     const found = chosen || match(l);
     const open = () => canLine && setModeling(l.id);
     return (
-      <span style={{ marginLeft: 6, fontSize: 12, whiteSpace: "nowrap" }}>
+      <span style={{ fontSize: 12 }}>
         {chosen ? (
-          <span title="модель выбрана из справочника" style={{ color: C.accent, fontWeight: 600, cursor: canLine ? "pointer" : "default" }} onClick={open}>◆ {chosen.code}</span>
+          <span title="модель выбрана из справочника" style={{ color: C.accent, fontWeight: 600, cursor: canLine ? "pointer" : "default" }} onClick={open}>◆ {chosen.code}{modelName(chosen)}</span>
         ) : found ? (
-          <span title="модель найдена по названию или карточке — нажмите, чтобы выбрать явно" style={{ color: C.muted, cursor: canLine ? "pointer" : "default" }} onClick={open}>≈ {found.code}</span>
+          <span title="модель найдена по названию или карточке — нажмите, чтобы выбрать явно" style={{ color: C.muted, cursor: canLine ? "pointer" : "default" }} onClick={open}>≈ {found.code}{modelName(found)}</span>
         ) : models ? (
           <span style={{ color: C.muted, cursor: canLine ? "pointer" : "default" }} onClick={open}>＋ модель</span>
         ) : null}
@@ -140,12 +162,18 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit, isOwner 
             return (
               <tr key={l.id} style={{ borderBottom: `1px solid ${soft("line", 50)}` }}>
                 <td style={{ padding: 6, position: "relative" }}>
-                  {l.photo && <img src={l.photo} alt="" style={{ width: 28, height: 28, objectFit: "cover", borderRadius: 4, verticalAlign: "middle", marginRight: 6 }} />}
-                  {canLine ? cell(l, "label", 220) : <span style={{ display: "inline-block", minWidth: 220 }}>{l.label}</span>}
-                  <span style={{ color: C.muted, marginLeft: 6, cursor: canLine ? "pointer" : "default" }} onClick={() => canLine && setPicking(l.id)}>
-                    {l.platform === "wb" ? `WB ${l.nm_id}` : l.platform === "ozon" ? `Ozon ${l.article || l.product_id}` : "＋ артикул"}
-                  </span>
-                  {modelTag(l)}
+                  <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+                    {thumb(lineModel(l), l.photo, [lineModel(l)?.code, lineModel(l)?.name || l.label, l.variant].filter(Boolean).join(" · "))}
+                    <div>
+                      <div style={{ whiteSpace: "nowrap" }}>
+                        {canLine ? cell(l, "label", 220) : <span style={{ display: "inline-block", minWidth: 220 }}>{l.label}</span>}
+                        <span style={{ color: C.muted, marginLeft: 6, cursor: canLine ? "pointer" : "default" }} onClick={() => canLine && setPicking(l.id)}>
+                          {l.platform === "wb" ? `WB ${l.nm_id}` : l.platform === "ozon" ? `Ozon ${l.article || l.product_id}` : "＋ артикул"}
+                        </span>
+                      </div>
+                      <div style={{ marginTop: 3 }}>{modelTag(l)}</div>
+                    </div>
+                  </div>
                   {modeling === l.id && (
                     <div style={{ position: "absolute", zIndex: 6, top: "100%", left: 0 }}>
                       <ModelPicker models={models} onCancel={() => setModeling(null)}
@@ -187,16 +215,45 @@ export default function OrderLines({ cabinetId, d, post, busy, canEdit, isOwner 
           {canLine && (
             <tr>
               <td style={{ padding: 6, position: "relative" }}>
-                <input value={add.label} onChange={(e) => setAdd({ ...add, label: e.target.value })}
-                  placeholder={model ? labelFor(model) : pick ? pick.label : "Название, модель или артикул →"} style={{ ...inp, width: 220 }} />
-                <span style={{ color: C.accent, marginLeft: 6, cursor: "pointer", fontSize: 12 }} onClick={() => setModeling("new")}>{model ? `◆ ${model.code}` : "＋ модель"}</span>
-                {model && <span title="убрать модель" style={{ color: C.muted, cursor: "pointer", marginLeft: 4 }} onClick={() => setModel(null)}>×</span>}
+                <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+                  {thumb(model, pick?.photo, [model?.code, model?.name || pick?.label].filter(Boolean).join(" · "))}
+                  <div>
+                    <div style={{ position: "relative" }}>
+                    <input value={add.label} autoComplete="off"
+                      onChange={(e) => { setAdd({ ...add, label: e.target.value }); setSug({ open: true, i: 0 }); }}
+                      onFocus={() => setSug({ open: true, i: 0 })} onBlur={() => setSug({ open: false, i: 0 })} onKeyDown={onLabelKey}
+                      placeholder={model ? labelFor(model) : pick ? pick.label : "Начните писать артикул или название"} style={{ ...inp, width: 220 }} />
+                    {sug.open && add.label.trim() && models && (
+                      <div style={{ position: "absolute", zIndex: 7, top: "100%", left: 0, marginTop: 2, minWidth: 360, maxHeight: 320, overflowY: "auto",
+                        background: C.surface, border: `1px solid ${C.line}`, borderRadius: 8, boxShadow: "0 6px 18px rgba(0,0,0,.25)" }}>
+                        {!suggestions.length && <div style={{ color: C.muted, fontSize: 12, padding: "6px 8px" }}>
+                          Нет в справочнике — позиция запишется текстом</div>}
+                        {suggestions.map((m, i) => (
+                          <div key={m.id} onMouseDown={(e) => { e.preventDefault(); pickSuggestion(m); }} onMouseEnter={() => setSug({ open: true, i })}
+                            style={{ display: "flex", alignItems: "center", gap: 8, padding: "5px 8px", cursor: "pointer", fontSize: 13,
+                              background: i === sug.i ? soft("accent", 18) : "transparent" }}>
+                            {m.photo ? <img src={m.photo} alt="" style={{ width: 32, height: 32, objectFit: "cover", borderRadius: 4, flex: "none" }} />
+                              : <span style={{ width: 32, height: 32, borderRadius: 4, background: soft("line", 40), flex: "none" }} />}
+                            <span><b>{m.code}</b>{m.name && <span> · {m.name}</span>}
+                              {m.aliases?.length > 0 && <span style={{ color: C.muted, fontSize: 12 }}> · {m.aliases.map((a) => a.code).join(", ")}</span>}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    </div>
+                    <div style={{ marginTop: 3, fontSize: 12 }}>
+                      <span style={{ color: C.accent, cursor: "pointer", fontWeight: model ? 600 : 400 }} onClick={() => setModeling("new")}>
+                        {model ? <>◆ {model.code}{modelName(model)}</> : "＋ модель"}</span>
+                      {model && <span title="убрать модель" style={{ color: C.muted, cursor: "pointer", marginLeft: 4 }} onClick={() => setModel(null)}>×</span>}
+                      <span style={{ color: C.accent, marginLeft: 8, cursor: "pointer" }} onClick={() => setPicking("new")}>{pick ? `${pick.platform === "wb" ? "WB" : "Ozon"} ✓` : "＋ артикул"}</span>
+                    </div>
+                  </div>
+                </div>
                 {modeling === "new" && (
                   <div style={{ position: "absolute", zIndex: 6, top: "100%", left: 0 }}>
                     <ModelPicker models={models} onCancel={() => setModeling(null)} onPick={(m) => { setModel(m); setModeling(null); }} />
                   </div>
                 )}
-                <span style={{ color: C.accent, marginLeft: 6, cursor: "pointer" }} onClick={() => setPicking("new")}>{pick ? `${pick.platform === "wb" ? "WB" : "Ozon"} ✓` : "＋ артикул"}</span>
                 {picking === "new" && (
                   <div style={{ position: "absolute", zIndex: 5, top: "100%", left: 0 }}>
                     <CatalogPicker cabinetId={cabinetId} onCancel={() => setPicking(null)} onPick={(p) => { setPick(p); setPicking(null); }} />

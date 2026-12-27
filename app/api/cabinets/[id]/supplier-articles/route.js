@@ -10,7 +10,7 @@ import { tenantQuery } from "@/lib/db.js";
 import { loadAllBundles } from "@/lib/purchaseOrdersData.js";
 import { loadDirectory, carryOverLabelData } from "@/lib/purchaseItemsData.js";
 import { normLabel, directoryUsage, directoryConflict, validateArticleInput, validateAliasInput, validateLinkInput } from "@/lib/purchaseItems.js";
-import { validatePhotoInput } from "@/lib/productionPlan.js";
+import { validatePhotoInput, validateFullPhoto } from "@/lib/productionPlan.js";
 import { ensureSupplierId } from "@/lib/suppliersData.js";
 import { staffConflict } from "@/lib/supplierPrivacy.js";
 import { buildItems, todayMsk } from "@/lib/purchaseItems.js";
@@ -26,6 +26,12 @@ const ok = (extra = {}) => NextResponse.json({ ok: true, ...extra });
 const posId = (v) => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
 
 export const GET = withCabinet(async (req, { cabinet }) => {
+  // ?photo=<id> — крупное фото одной модели для просмотра по клику (21.12.2026); нет крупного — плашка.
+  const photoId = posId(new URL(req.url).searchParams.get("photo"));
+  if (photoId) {
+    const [r] = await tenantQuery(`SELECT COALESCE(photo_full, photo) AS photo FROM tenant.supplier_articles WHERE id = $1 AND deleted_at IS NULL`, [photoId]);
+    return NextResponse.json({ ok: true, photo: r?.photo || null }, { headers: { "Cache-Control": "private, max-age=60" } });
+  }
   const directory = await loadDirectory();
   const bundles = await loadAllBundles();
   const { usage, unbound } = directoryUsage(directory, bundles);
@@ -166,14 +172,17 @@ export const POST = withCabinet(async (req, { session, cabinet }) => {
   }
 
   if (action === "photo_set" || action === "photo_clear") {
-    let photo = null;
+    let photo = null, full = null;
     if (action === "photo_set") {
       if (b.photo === undefined) return bad("нет фото");
       const v = validatePhotoInput({ key: `a:${id}`, photo: b.photo });
       if (!v.ok) return bad(v.error);
       photo = v.value.photo;
+      const vf = validateFullPhoto(b.photo_full);
+      if (!vf.ok) return bad(vf.error);
+      full = vf.value;
     }
-    await tenantQuery(`UPDATE tenant.supplier_articles SET photo = $2, updated_at = now() WHERE id = $1`, [id, photo]);
+    await tenantQuery(`UPDATE tenant.supplier_articles SET photo = $2, photo_full = $3, updated_at = now() WHERE id = $1`, [id, photo, full]);
     return ok();
   }
 

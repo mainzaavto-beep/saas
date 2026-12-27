@@ -12,6 +12,7 @@ import { BADGES, STAGE_LABELS } from "@/lib/novelty.js";
 const BADGE_TONE = { dev: "warn", first_order: "accent", live: "pos" };
 import CatalogPicker from "../fin-purchases/[orderId]/CatalogPicker";
 import ModelPicker from "../fin-purchases/[orderId]/ModelPicker";
+import { ZoomThumb, bigPhotoUrl, modelFullPhoto } from "../PhotoZoom";
 
 const FONT = "system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
 const nf0 = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
@@ -87,7 +88,8 @@ export default function SupplierArticlesPage({ cabinetId }) {
     const f = e.target.files?.[0];
     e.target.value = "";
     if (!f || !photoFor.current) return;
-    try { await post("photo_set", { id: photoFor.current, photo: await shrink(f) }); }
+    // Плашка 200 px — для списков и Excel; крупное 1600 px — для просмотра по клику (миграция 095).
+    try { await post("photo_set", { id: photoFor.current, photo: await shrink(f), photo_full: await shrink(f, 1600, 0.85) }); }
     catch (er) { console.error("photo shrink", er); alert(String(er.message || er)); }
   }
   function addAlias(a) {
@@ -113,7 +115,8 @@ export default function SupplierArticlesPage({ cabinetId }) {
     <td style={{ ...td, position: "relative" }}>
       {a.links.filter((k) => k.platform === platform).map((k) => (
         <span key={k.id} title={k.name || ""} style={chip(platform === "wb" ? "pink" : "blue")}>
-          {k.photo && <img src={k.photo} alt="" style={{ width: 18, height: 18, objectFit: "cover", borderRadius: 3 }} />}
+          {k.photo && <ZoomThumb src={k.photo} full={bigPhotoUrl(k.photo)} size={18} style={{ borderRadius: 3 }}
+            caption={`${platform === "wb" ? "WB" : "Ozon"} ${linkLabel(k)}${k.name ? ` · ${k.name}` : ""}`} />}
           {linkLabel(k)}{k.variant ? ` · ${k.variant}` : ""}
           {canEdit && <span title="Отвязать" style={{ cursor: "pointer", color: C.muted }}
             onClick={() => !busy && confirm(`Отвязать ${platform === "wb" ? "WB" : "Ozon"} ${linkLabel(k)} от «${a.code}»?`) && post("link_delete", { link_id: k.id })}>✕</span>}
@@ -180,13 +183,19 @@ export default function SupplierArticlesPage({ cabinetId }) {
                 </td>
                 <td style={td}>
                   <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                    <div onClick={() => canEdit && !busy && choosePhoto(a.id)} title={canEdit ? (a.photo ? "Заменить фото" : "Загрузить фото") : ""}
-                      style={{ width: 44, height: 44, borderRadius: 6, border: `1px dashed ${a.photo ? "transparent" : C.line}`, overflow: "hidden",
-                        display: "flex", alignItems: "center", justifyContent: "center", cursor: canEdit ? "pointer" : "default", color: C.muted, fontSize: 18 }}>
-                      {a.photo ? <img src={a.photo} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : canEdit ? "＋" : "—"}
-                    </div>
-                    {a.photo && canEdit && <span title="Удалить фото" style={{ cursor: "pointer", color: C.muted, fontSize: 12 }}
-                      onClick={() => !busy && confirm("Удалить фото модели?") && post("photo_clear", { id: a.id })}>✕</span>}
+                    {a.photo ? (
+                      <ZoomThumb src={a.photo} full={a.has_full ? modelFullPhoto(cabinetId, a.id) : null} size={44} style={{ borderRadius: 6 }}
+                        caption={`${a.code}${a.name ? ` · ${a.name}` : ""}${a.has_full ? "" : " · фото загружено мелким: для чёткого вида загрузите его заново (⟳)"}`} />
+                    ) : (
+                      <div onClick={() => canEdit && !busy && choosePhoto(a.id)} title={canEdit ? "Загрузить фото" : ""}
+                        style={{ width: 44, height: 44, borderRadius: 6, border: `1px dashed ${C.line}`, display: "flex", alignItems: "center",
+                          justifyContent: "center", cursor: canEdit ? "pointer" : "default", color: C.muted, fontSize: 18 }}>{canEdit ? "＋" : "—"}</div>
+                    )}
+                    {a.photo && canEdit && <span style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 12 }}>
+                      <span title="Заменить фото" style={{ cursor: "pointer", color: C.muted }} onClick={() => !busy && choosePhoto(a.id)}>⟳</span>
+                      <span title="Удалить фото" style={{ cursor: "pointer", color: C.muted }}
+                        onClick={() => !busy && confirm("Удалить фото модели?") && post("photo_clear", { id: a.id })}>✕</span>
+                    </span>}
                   </div>
                 </td>
                 <td style={td}>{cell(a, "name", 200, "—")}</td>
