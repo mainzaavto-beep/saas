@@ -121,6 +121,12 @@ def parse_accrual(accrual: dict) -> list:
             if commission:
                 sale_price = _amount(commission.get("sale_price"))
                 sale_commission = _amount(commission.get("sale_commission"))
+                # С 01.12.2026 Ozon отменил баллы за скидки: sale_commission
+                # приходит null, комиссия — только в commission.commission
+                # (раньше поля дублировали друг друга). Без этого комиссия
+                # терялась и сумма строк расходилась с total_amount.
+                if sale_commission is None:
+                    sale_commission = _amount(commission.get("commission"))
                 coinvestment = _amount(commission.get("coinvestment"))
                 bonus = _amount(commission.get("bonus"))
                 accrued = sum(v for v in (sale_price, sale_commission, coinvestment, bonus)

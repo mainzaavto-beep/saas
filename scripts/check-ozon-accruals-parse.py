@@ -289,6 +289,22 @@ def main():
     check("partial_exit_code(3): есть расхождения — код 3 (partial)",
           partial_exit_code(3) == 3, partial_exit_code(3))
 
+    # --- 11. С 01.12.2026 Ozon отменил баллы за скидки: в блоке commission
+    #         sale_commission = null, комиссия только в commission.commission.
+    #         Комиссия не должна теряться, сумма строк = total_amount.
+    no_points_path = os.path.join(FIXTURE_DIR, "accrual-by-day-2026-12-01-cab1-no-points.json")
+    with open(no_points_path, encoding="utf-8") as f:
+        no_points = json.load(f)["accruals"]
+    for acc in no_points:
+        rows = parse_accrual(acc)
+        check(f"01.12 формат без баллов, {acc['accrual_id']}: строки = total_amount",
+              row_sum_mismatch(acc, rows) is None, row_sum_mismatch(acc, rows))
+        sale = [r for r in rows if r["type_id"] is None]
+        raw_comm = float(acc["posting"]["products"][0]["commission"]["commission"]["amount"])
+        check(f"01.12 формат без баллов, {acc['accrual_id']}: sale_commission из commission",
+              len(sale) == 1 and sale[0]["sale_commission"] == raw_comm,
+              [r["sale_commission"] for r in sale])
+
     print()
     if failed:
         print(f"ИТОГО: {failed} провалено")

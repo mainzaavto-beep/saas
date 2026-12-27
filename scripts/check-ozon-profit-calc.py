@@ -1455,6 +1455,29 @@ def main():
           "по-прежнему is_return == 1 (группировка по sku не ломает однотоварный случай)",
           r_full_storno["is_return"] == 1, r_full_storno)
 
+    # 24. С 01.12.2026 Ozon отменил баллы за скидки: commission = маленькая
+    #     комиссия от цены покупателя, bonus уменьшен. Решение владельца
+    #     02.12.2026 «как раньше»: выручка = seller_price, комиссия = всё
+    #     удержанное Ozon из цены продавца (seller_price − нетто блока) —
+    #     на том же товаре даёт те же цифры, что старый формат 30.11.
+    from worker.collectors.ozon_accruals import parse_accrual
+    np_path = os.path.join(REPO_ROOT, "scripts", "fixtures", "ozon-accruals",
+                           "accrual-by-day-2026-12-01-cab1-no-points.json")
+    with open(np_path, encoding="utf-8") as f:
+        np_acc = {a["accrual_id"]: a for a in json.load(f)["accruals"]}
+    np_rows = parse_accrual(np_acc[71716077981])   # 1600 ₽, к выплате 711 ₽
+    r_np = build_order_costs(np_rows, {"product_id": 1, "qty": 1}, {})
+    check("01.12 без баллов: cost_value_retail == seller_price 1600",
+          r_np is not None and r_np["cost_value_retail"] == 1600.0, r_np)
+    check("01.12 без баллов: commission == 752 (как в формате 30.11 на том же товаре)",
+          r_np is not None and abs(r_np["commission"] - 752.0) < 0.005, r_np)
+    check("01.12 без баллов: profit == SUM(accrued) == 711",
+          r_np is not None and abs(r_np["profit"] - 711.0) < 0.005, r_np)
+    comps_np = (r_np["cost_value_retail"] - r_np["commission"] - r_np["services"]
+                - r_np["logistics"] - r_np["acquiring"] - r_np["loyalty"])
+    check("01.12 без баллов: компоненты сходятся с SUM(accrued)",
+          abs(comps_np - r_np["profit"]) < 0.01, comps_np)
+
     print()
     if failed:
         print(f"ИТОГО: {failed} провалено")

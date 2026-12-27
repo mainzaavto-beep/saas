@@ -360,6 +360,27 @@ def _row_date(v):
     return None if v is None else str(v)
 
 
+# С 01.12.2026 Ozon отменил «баллы за скидки»: скидка покупателю теперь
+# уменьшает вознаграждение Ozon напрямую. В блоке продажи commission стал
+# маленьким (≈1–2 % от цены покупателя), bonus уменьшен на ту же сумму,
+# seller_price ≠ sale_price + coinvestment + bonus; к выплате — столько же.
+# Решение владельца 02.12.2026 — «как раньше»: выручка = seller_price,
+# комиссия = всё, что Ozon удержал из цены продавца = seller_price − нетто
+# блока (знаково: accrued − seller_price; у возврата — сторно с обратным
+# знаком). На старом формате это тождественно sale_commission, но до 2026-02
+# у части блоков тождество не держалось (случай «А») — их не трогаем, поэтому
+# правило включается только с даты смены формата.
+OZON_NO_POINTS_FROM = "2026-12-01"
+
+
+def _sale_commission_effective(r):
+    """Комиссия блока продажи (знаковая, как sale_commission Ozon)."""
+    d = _row_date(r.get("date"))
+    if d is not None and d >= OZON_NO_POINTS_FROM and r.get("seller_price") is not None:
+        return _num(r.get("accrued")) - _num(r.get("seller_price"))
+    return _num(r.get("sale_commission"))
+
+
 def build_order_costs(accrual_rows: list, meta: dict, costs: dict, today: str = None):
     """Чистая функция (без БД): одно отправление → строка tenant.ozon_order_costs.
 
@@ -539,7 +560,7 @@ def build_order_costs(accrual_rows: list, meta: dict, costs: dict, today: str = 
         return_dt = min(commission_dates) if commission_dates else None
 
     seller_price = seller_price_sum
-    commission_raw = sum(_num(r.get("sale_commission")) for r in commission_rows)
+    commission_raw = sum(_sale_commission_effective(r) for r in commission_rows)
     sale_dates = [_row_date(r.get("date")) for r in commission_rows if r.get("date") is not None]
     sale_dt = min(sale_dates) if sale_dates else None
 

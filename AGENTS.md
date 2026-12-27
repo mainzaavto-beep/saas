@@ -161,6 +161,15 @@ LastMileCourier=29, DeliveryToHandoverPlace=98, ReturnFlowLogistic=59, ReturnsPV
 таймер `saas-ozon-statement` (7-е, 07:45; коды 1 — расхождение, 3 — не проверено/отчёт не опубликован → письмо
 saas-failure). Помесячно логистика панели ≠ логистика ЛК на стыке месяцев: панель кладёт её на дату продажи/возврата
 отправления, Ozon — на дату начисления (октябрь: 247 920 против 251 033 ₽); за всю историю совпадает.
+**Ozon отменил «баллы за скидки» с 01.12.2026 (фикс 02.12.2026).** В блоке продажи `/v1/finance/accrual/by-day`
+`sale_commission` = null, комиссия только в `commission.commission` и маленькая (≈1–2 % от цены покупателя), `bonus`
+уменьшен на ту же сумму, `seller_price ≠ sale_price + coinvestment + bonus`; к выплате — столько же. Симптом: `ozon_accruals`
+partial (строки ≠ `total_amount`) → guard пропустил `ozon_order_costs` → продаж Ozon за 01.12 в панели не было. Фикс:
+`parse_accrual` берёт `commission`, если `sale_commission` пуст; `ozon_order_costs` с `OZON_NO_POINTS_FROM` считает комиссию
+= `seller_price` − нетто блока (`_sale_commission_effective`) — решение владельца «как раньше»: выручка = цена продавца,
+комиссия = всё удержанное Ozon (≈50 %, как в ноябре). Фикстура `scripts/fixtures/ozon-accruals/accrual-by-day-2026-12-01-cab1-no-points.json`,
+проверки в `check-ozon-accruals-parse.py` (п.11) и `check-ozon-profit-calc.py` (п.24). ⚠️ Отчёт о реализации за декабрь
+(сторож `saas-ozon-statement` 07.01.2027) может считать «реализовано» по-новому — сверить первым делом.
 **Склейка сиблингов в `ozon_order_costs` (фикс 12.10.2026):** разные отправления одного
 заказа НЕ склеиваются — вместе сливаются только 2-частная база (`…-0449`) и 3-частная форма
 (`…-0449-5`) одного отправления; два 3-частных (`…-0062-2` невыкуп и `…-0062-3` продажа) — разные

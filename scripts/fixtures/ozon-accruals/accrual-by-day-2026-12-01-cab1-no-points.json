@@ -1,0 +1,200 @@
+{
+ "_note": "01.12.2026: Ozon отменил баллы за скидки — sale_commission=null, комиссия в commission.commission; sale_amount != seller_price",
+ "accruals": [
+  {
+   "accrual_id": 71716077981,
+   "date": "2026-12-01",
+   "total_amount": {
+    "amount": "711",
+    "currency": "RUB"
+   },
+   "unit_number": "0169447147-0503-1",
+   "accrued_category": "POSTING",
+   "posting": {
+    "delivery_schema": "Fbo",
+    "products": [
+     {
+      "sku": 5919611030,
+      "delivery": {
+       "total_accrued": {
+        "amount": "-137",
+        "currency": "RUB"
+       },
+       "services": [
+        {
+         "type_id": 32,
+         "accrued": {
+          "amount": "-112",
+          "currency": "RUB"
+         }
+        },
+        {
+         "type_id": 98,
+         "accrued": {
+          "amount": "-25",
+          "currency": "RUB"
+         }
+        }
+       ]
+      },
+      "commission": {
+       "seller_price": {
+        "amount": "1600",
+        "currency": "RUB"
+       },
+       "sale_price": {
+        "amount": "580.95",
+        "currency": "RUB"
+       },
+       "sale_commission": null,
+       "commission": {
+        "amount": "-7.52",
+        "currency": "RUB"
+       },
+       "commission_ratio": "",
+       "sale_amount": {
+        "amount": "586.76",
+        "currency": "RUB"
+       },
+       "coinvestment": {
+        "amount": "5.81",
+        "currency": "RUB"
+       },
+       "bonus": {
+        "amount": "268.76",
+        "currency": "RUB"
+       }
+      },
+      "quantity": 1
+     }
+    ]
+   },
+   "item_fees": null,
+   "non_item_fee": null,
+   "container_fees": null
+  },
+  {
+   "accrual_id": 71745392149,
+   "date": "2026-12-01",
+   "total_amount": {
+    "amount": "2327.4",
+    "currency": "RUB"
+   },
+   "unit_number": "77005324-0147-1",
+   "accrued_category": "POSTING",
+   "posting": {
+    "delivery_schema": "Fbo",
+    "products": [
+     {
+      "sku": 5518622310,
+      "delivery": {
+       "total_accrued": {
+        "amount": "-73.08",
+        "currency": "RUB"
+       },
+       "services": [
+        {
+         "type_id": 32,
+         "accrued": {
+          "amount": "-65",
+          "currency": "RUB"
+         }
+        },
+        {
+         "type_id": 29,
+         "accrued": {
+          "amount": "-8.08",
+          "currency": "RUB"
+         }
+        }
+       ]
+      },
+      "commission": {
+       "seller_price": {
+        "amount": "5001",
+        "currency": "RUB"
+       },
+       "sale_price": {
+        "amount": "1941.84",
+        "currency": "RUB"
+       },
+       "sale_commission": null,
+       "commission": {
+        "amount": "-26.01",
+        "currency": "RUB"
+       },
+       "commission_ratio": "",
+       "sale_amount": {
+        "amount": "1961.26",
+        "currency": "RUB"
+       },
+       "coinvestment": {
+        "amount": "19.42",
+        "currency": "RUB"
+       },
+       "bonus": {
+        "amount": "465.23",
+        "currency": "RUB"
+       }
+      },
+      "quantity": 1
+     }
+    ]
+   },
+   "item_fees": null,
+   "non_item_fee": null,
+   "container_fees": null
+  },
+  {
+   "accrual_id": 71745398530,
+   "date": "2026-12-01",
+   "total_amount": {
+    "amount": "2400.48",
+    "currency": "RUB"
+   },
+   "unit_number": "77005324-0147-5",
+   "accrued_category": "POSTING",
+   "posting": {
+    "delivery_schema": "Fbo",
+    "products": [
+     {
+      "sku": 5518725279,
+      "delivery": null,
+      "commission": {
+       "seller_price": {
+        "amount": "5001",
+        "currency": "RUB"
+       },
+       "sale_price": {
+        "amount": "1543.41",
+        "currency": "RUB"
+       },
+       "sale_commission": null,
+       "commission": {
+        "amount": "-26.01",
+        "currency": "RUB"
+       },
+       "commission_ratio": "",
+       "sale_amount": {
+        "amount": "1558.84",
+        "currency": "RUB"
+       },
+       "coinvestment": {
+        "amount": "15.43",
+        "currency": "RUB"
+       },
+       "bonus": {
+        "amount": "867.65",
+        "currency": "RUB"
+       }
+      },
+      "quantity": 1
+     }
+    ]
+   },
+   "item_fees": null,
+   "non_item_fee": null,
+   "container_fees": null
+  }
+ ]
+}
