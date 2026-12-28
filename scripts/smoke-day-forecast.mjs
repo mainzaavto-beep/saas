@@ -38,6 +38,10 @@ for (const pl of Object.keys(Y.d.platforms || {})) {
 const ov = await (await fetch(`http://localhost:3200/api/cabinets/${cab}/overview?from=${y}&to=${y}`, { headers: { cookie: `saas_session=${encodeURIComponent(seal)}` } })).json();
 const tile = Number(ov.kpi?.orderRub ?? NaN);
 ok(Math.abs(tile - Y.d.total.ordersRub) < 1, `сумма заказов вчера ${Y.d.total.ordersRub} = «Заказы, ₽» Главной ${tile}`);
+for (const x of [T.d, Y.d]) for (const [k, f] of [...Object.entries(x.platforms || {}), ['итого', x.total]]) {
+  const m = f.revenue > 0 ? (100 * f.profit) / f.revenue : null;
+  ok(m == null ? f.margin === null : Math.abs(m - f.margin) < 0.02 && f.revenue <= f.ordersRub + 1, `${x.day} ${k}: маржа ${f.margin}% = ${f.profit} / ${f.revenue} (заказов на ${f.ordersRub})`);
+}
 ok(before.snap === after.snap, 'снимок за вчера не изменился');
 for (const x of [T.d, Y.d]) console.log(x.day, JSON.stringify(x.total), Object.entries(x.platforms || {}).map(([k, f]) => `${k}: raw ${f.raw} tax ${f.tax} ads ${f.ads} profit ${f.profit} отм ${f.cancelled}`).join(' | '));
 process.exit(bad ? 1 : 0);

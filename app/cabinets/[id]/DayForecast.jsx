@@ -7,6 +7,7 @@ import { C, soft } from "@/lib/palette.js";
 const rub = (v) => (v == null ? "—" : `${Math.round(v).toLocaleString("ru-RU")} ₽`);
 const signed = (v) => (v == null ? "—" : `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(Math.round(v)).toLocaleString("ru-RU")} ₽`);
 const pct = (v) => (v == null ? "—" : `${Math.round(v * 100)}%`);
+const mpct = (v) => (v == null ? "—" : `${v < 0 ? "−" : ""}${Math.abs(v).toLocaleString("ru-RU", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`);
 const PL = { wb: "WB", ozon: "Ozon" };
 const LEVEL = { size: "по размеру", sku: "по товару", model: "по карточке", cat: "по категории", cab: "по кабинету" };
 const hhmm = (dt) => {
@@ -83,13 +84,17 @@ export default function DayForecast({ cabinetId }) {
           <div style={{ fontSize: 30, fontWeight: 800, color: T.profit >= 0 ? C.pos : C.neg }}>≈ {signed(T.profit)}</div>
           <div style={{ fontSize: 12, color: C.muted }}>обычно от {signed(lo)} до {signed(hi)}</div>
         </div>
+        <div title="Ожидаемая прибыль ÷ ожидаемая выручка с выкупленных заказов — та же маржа, что на Главной. Не от суммы заказов: часть из них не выкупят.">
+          <div style={{ fontSize: 30, fontWeight: 800, color: T.margin == null ? C.muted : T.margin >= 0 ? C.pos : C.neg }}>{mpct(T.margin)}</div>
+          <div style={{ fontSize: 12, color: C.muted }}>маржа · от выручки {rub(T.revenue)}</div>
+        </div>
         <div title="Сумма заказов дня по цене со скидкой продавца, без отменённых — как «Заказы, ₽» ниже на Главной.">
           <div style={{ fontSize: 30, fontWeight: 800, color: C.ink }}>{rub(T.ordersRub)}</div>
           <div style={{ fontSize: 12, color: C.muted }}>сумма заказов · {T.orders - T.cancelled} шт{T.cancelled ? ` · отменено ${T.cancelled} на ${rub(T.cancelledRub)}` : ""}</div>
         </div>
         {pls.map(([pl, f]) => (
           <div key={pl} style={{ fontSize: 13, color: C.muted, lineHeight: 1.55 }}>
-            <div style={{ fontWeight: 700, color: C.ink }}>{PL[pl]}: {signed(f.profit)}</div>
+            <div style={{ fontWeight: 700, color: C.ink }}>{PL[pl]}: {signed(f.profit)} · маржа {mpct(f.margin)}</div>
             <div>заказы: {f.orders - f.cancelled} шт на <b style={{ color: C.ink }}>{rub(f.ordersRub)}</b>{f.cancelled ? ` (отменено ${f.cancelled})` : ""}, последний в {hhmm(f.lastOrderAt)}</div>
             <div>прибыль заказов {signed(f.raw)} · налог −{rub(f.tax)} · реклама −{rub(f.ads)}</div>
             <Calib c={f.calibration} />

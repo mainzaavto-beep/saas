@@ -1,6 +1,6 @@
 // /api/cabinets/[id]/day-forecast — «Прогноз прибыли сегодня» (Главная, 25.12.2026).
 // GET ?day=today|yesterday (по умолчанию today) → { today, day, generatedAt, platforms: { wb, ozon }: { orders, cancelled, noHistory, ordersRub, raw, tax, ads,
-//   profit, sd, items[], calibration, lastOrderAt }, total }.
+//   profit, revenue, margin (%), sd, items[], calibration, lastOrderAt }, total }.
 // Расчёт — lib/dayForecast.js (метод и окна — в шапке), данные — lib/dayForecastData.js. GET за сегодня
 // перезаписывает снимок дня (tenant.day_profit_forecast, миграция 098) — для самопроверки через 21 день; за вчера — только чтение.
 import { NextResponse } from "next/server";
