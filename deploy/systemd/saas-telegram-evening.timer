@@ -1,0 +1,9 @@
+[Unit]
+Description=SAAS — прогноз на сегодня в Telegram в 17:00
+
+[Timer]
+OnCalendar=*-*-* 17:00:00
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

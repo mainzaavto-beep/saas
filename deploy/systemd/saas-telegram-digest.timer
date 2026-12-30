@@ -1,0 +1,11 @@
+[Unit]
+Description=SAAS — утренний отчёт в Telegram: 07:00, 07:30, 08:00 (уходит один раз, когда готовы данные)
+
+[Timer]
+OnCalendar=*-*-* 07:00,30:00
+OnCalendar=*-*-* 08:00:00
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

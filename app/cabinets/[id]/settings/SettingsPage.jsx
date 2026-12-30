@@ -2,6 +2,7 @@
 import { C, soft } from "@/lib/palette.js";
 // /cabinets/[id]/settings — настройки проекта (название, магазины с налогами, API).
 import { useEffect, useState } from "react";
+import TelegramSettings from "./TelegramSettings";
 import { MP_CONFIG, MAX_SHOPS_PER_CABINET } from "@/lib/mpConfig.js";
 
 
@@ -182,6 +183,8 @@ export default function SettingsPage({ cabinetId }) {
           }}
         />
       </div>
+
+      <TelegramSettings cabinetId={cabinetId} />
 
       {/* Внешние сервисы */}
       <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 12, padding: 20 }}>

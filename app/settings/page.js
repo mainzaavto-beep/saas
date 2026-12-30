@@ -6,6 +6,7 @@ import { useEffect, useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { MP_CONFIG, MAX_SHOPS_PER_CABINET } from "@/lib/mpConfig.js";
 import TeamPage from "@/app/cabinets/[id]/team/TeamPage.jsx";
+import TelegramSettings from "@/app/cabinets/[id]/settings/TelegramSettings.jsx";
 
 
 const FONT = "system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
@@ -316,6 +317,8 @@ function SettingsTab({ cabinetId }) {
           </div>
         )}
       </div>
+
+      {canManage && <TelegramSettings key={cabinetId} cabinetId={cabinetId} style={{ marginBottom: 0 }} />}
 
       {/* Магазины */}
       <div style={{ background: C.surface, border: `1px solid ${C.line}`, borderRadius: 12, padding: 20 }}>

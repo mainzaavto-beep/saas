@@ -107,6 +107,9 @@ WBDELIVERY_COLLECTORS="wb_delivery_probe"
 # только кампании, способные тратить (≈20 из 214) → 1 запрос fullstats вместо 5 (≈4 мин).
 # + ozon_efficiency — расход рекламы Ozon (Performance API /statistics/daily, один запрос, ≈1 с, сегодня тоже
 # отдаёт); сбои API сборщик сам не роняет (пересчёт из уже собранного tenant.ozon_daily_campaign_ad).
+# 2026-12-29: дозапрос начислений Ozon перед утренней сводкой в Telegram (зовёт scripts/telegram-digest.mjs в 07:00–08:00):
+# хранение и реклама за вчера появляются у Ozon позже тика 05:15. В журнал пишется как manual (CHECK run_kind не меняем).
+DIGEST_COLLECTORS="ozon_accruals,ozon_order_costs"
 ORDERS30M_COLLECTORS="wb_orders,ozon_orders,wb_ads,ozon_efficiency"
 WB_ORDERS_LOCK=/run/lock/saas-wb-orders.lock
 
@@ -116,6 +119,7 @@ case "$MODE" in
   orders30m)  COLLECTORS="$ORDERS30M_COLLECTORS";  DAYS_FROM="${DAYS_FROM:-1}"
               export SAAS_COLLECTOR_TIMEOUT_SEC="${SAAS_COLLECTOR_TIMEOUT_SEC:-600}"
               LOCK="flock -n -E 75 $WB_ORDERS_LOCK" ;;
+  digest)     COLLECTORS="$DIGEST_COLLECTORS";     DAYS_FROM="${DAYS_FROM:-2}"; KIND=manual ;;
   stocks)     COLLECTORS="$STOCKS_COLLECTORS";     DAYS_FROM="${DAYS_FROM:-0}" ;;
   metrics30m) COLLECTORS="$METRICS30M_COLLECTORS"; DAYS_FROM="${DAYS_FROM:-0}" ;;
   references) COLLECTORS="$REFERENCES_COLLECTORS"; DAYS_FROM="${DAYS_FROM:-0}" ;;
@@ -129,7 +133,7 @@ case "$MODE" in
               PY=/opt/agents/saas/worker/.venv-cabinet/bin/python
               export DISPLAY=:99; unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
               LOCK="flock -w 600 -E 75 /run/lock/saas-cabinet.lock" ;;
-  *) echo "Неизвестный режим: $MODE (ожидаются main|stocks|metrics30m|references|skuad|fbsstatus|cabinet|wbdelivery|orders30m)" >&2; exit 1 ;;
+  *) echo "Неизвестный режим: $MODE (ожидаются main|stocks|metrics30m|references|skuad|fbsstatus|cabinet|wbdelivery|digest|orders30m)" >&2; exit 1 ;;
 esac
 
 # Диапазон дат: FROM = сегодня − DAYS_FROM, TO = сегодня − DAYS_TO.
@@ -148,7 +152,7 @@ PY="${PY:-/opt/agents/data-presenter-agent/.venv/bin/python}"
 
 echo "=== SaaS collect [$MODE] $(date) — период $FROM..$TO ===" >> /opt/agentsDB/logs/saas_worker.log
 cd /opt/agents/saas
-${LOCK:-} $PY -m worker.orchestrator --all --collectors "$COLLECTORS" --date-from "$FROM" --date-to "$TO" --run-kind "$MODE" >> /opt/agentsDB/logs/saas_worker.log 2>&1
+${LOCK:-} $PY -m worker.orchestrator --all --collectors "$COLLECTORS" --date-from "$FROM" --date-to "$TO" --run-kind "${KIND:-$MODE}" >> /opt/agentsDB/logs/saas_worker.log 2>&1
 EXIT=$?
 if [ "$MODE" = "orders30m" ] && [ "$EXIT" = "75" ]; then
   echo "  пропуск: замок $WB_ORDERS_LOCK занят (идёт основной тик)" >> /opt/agentsDB/logs/saas_worker.log

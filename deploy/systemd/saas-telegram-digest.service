@@ -1,0 +1,11 @@
+[Unit]
+Description=SAAS — утренний отчёт в группу Telegram
+OnFailure=saas-failure@%n.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/agents/saas
+Environment=TZ=Europe/Moscow
+ExecStart=/usr/bin/node scripts/telegram-digest.mjs --send
+TimeoutStartSec=15min
+User=root
